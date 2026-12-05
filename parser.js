@@ -116,7 +116,13 @@
     const slash = s.indexOf('/');
     if (/^[A-Z]\d{3}/.test(s) && !s.startsWith('$')) {
       if (slash >= 0) { primary = s.slice(0, slash); sec = s.slice(slash + 1, -1); }
-      else primary = s.slice(0, -1);
+      else {
+        // clé de contrôle modulo 43 : on ne la retire que si elle est valide (sinon code saisi sans clé)
+        const CH = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%';
+        const body = '+' + s.slice(0, -1);
+        const ok = CH[[...body].reduce((a, ch) => a + Math.max(0, CH.indexOf(ch)), 0) % 43] === s.slice(-1);
+        primary = ok ? s.slice(0, -1) : s;
+      }
     } else {
       // code secondaire seul : caractère de lien + clé de contrôle en fin
       sec = s.slice(0, -2);

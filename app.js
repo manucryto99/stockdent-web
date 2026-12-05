@@ -16,9 +16,9 @@ const Settings = {
 };
 
 /* ---------- Données : local ou Supabase ---------- */
-const S = { products: [], lots: [], movements: [] };
+const S = { products: [], lots: [], movements: [], catalog: [] };
 const Store = {
-  sb: null, session: null,
+  sb: null, session: null, clinic: null,
   isCloud() { return !!this.sb; },
   async init() {
     const url = Settings.get('sbUrl'), key = Settings.get('sbKey');
@@ -32,18 +32,47 @@ const Store = {
   async load() {
     if (this.isCloud()) {
       if (!this.session) return;
+      const { data: cl, error: ce } = await this.sb.rpc('my_clinic');
+      if (ce) throw ce;
+      this.clinic = cl;
+      if (!cl) { S.products = []; S.lots = []; S.movements = []; S.catalog = []; return; }
       const [p, l, m] = await Promise.all([
-        this.sb.from('products').select('*').order('name'),
-        this.sb.from('lots').select('*'),
+        this.all('products', 'name'), this.all('lots', 'id'),
         this.sb.from('movements').select('*').order('at', { ascending: false }).limit(400)
       ]);
-      const err = p.error || l.error || m.error; if (err) throw err;
-      S.products = p.data; S.lots = l.data; S.movements = m.data;
+      if (m.error) throw m.error;
+      S.products = p; S.lots = l; S.movements = m.data;
+      try { S.catalog = await this.all('catalog', 'code'); } catch (e) { console.warn('catalogue indisponible', e); S.catalog = []; }
     } else {
       try { Object.assign(S, JSON.parse(localStorage.getItem('sd_data')) || {}); } catch { }
     }
   },
-  saveLocal() { localStorage.setItem('sd_data', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements.slice(0, 2000) })); },
+  // Lecture complète par pages de 1000 (limite Supabase par requête)
+  async all(table, order) {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await this.sb.from(table).select('*').order(order).range(from, from + 999);
+      if (error) throw error;
+      out.push(...data); if (data.length < 1000) return out;
+    }
+  },
+  saveLocal() { localStorage.setItem('sd_data', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements.slice(0, 2000), catalog: S.catalog })); },
+  // Enregistrement en masse (import de catalogue), clé = code
+  async putMany(table, rows, key) {
+    if (this.isCloud()) {
+      rows = rows.map(r => ({ ...r, clinic_id: this.clinic.id }));
+      for (let i = 0; i < rows.length; i += 500) {
+        const { error } = await this.sb.from(table).upsert(rows.slice(i, i + 500), { onConflict: 'clinic_id,' + key }); if (error) throw error;
+      }
+    }
+    const idx = new Map(S[table].map((x, i) => [x[key], i]));
+    for (const r of rows) { const i = idx.get(r[key]); if (i !== undefined) S[table][i] = r; else { idx.set(r[key], S[table].length); S[table].push(r); } }
+    if (!this.isCloud()) this.saveLocal();
+  },
+  async clear(table) {
+    if (this.isCloud()) { const { error } = await this.sb.from(table).delete().neq('code', ''); if (error) throw error; }
+    S[table] = []; if (!this.isCloud()) this.saveLocal();
+  },
   async put(table, row) {
     if (this.isCloud()) { const { error } = await this.sb.from(table).upsert(row); if (error) throw error; }
     const arr = S[table], i = arr.findIndex(x => x.id === row.id);
@@ -92,7 +121,7 @@ function productStatus(p) {
 async function logMove(type, p, lot, expiry, qty, note) {
   await Store.put('movements', {
     id: uuid(), at: new Date().toISOString(), type, product_id: p.id, product_name: p.name,
-    lot: lot || null, expiry: expiry || null, qty, user_name: Settings.get('user', '') || null, note: note || null
+    lot: lot || null, expiry: expiry || null, qty, user_name: Settings.get('user', '') || Store.clinic?.display_name || null, note: note || null
   });
 }
 async function stockIn(p, lot, expiry, qty) {
@@ -124,13 +153,14 @@ let view = 'scan', scanMode = Settings.get('scanMode', 'in');
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms); }
 function openSheet(html) { $('#sheet').innerHTML = html; $('#sheetBg').classList.add('open'); }
 function closeSheet() { $('#sheetBg').classList.remove('open'); $('#sheet').innerHTML = ''; }
-$('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg') { closeSheet(); if (view === 'scan') resumeScan(); } });
+const sheetLocked = () => Store.isCloud() && (!Store.session || !Store.clinic);
+$('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg' && !sheetLocked()) { closeSheet(); if (view === 'scan') resumeScan(); } });
 async function safe(fn) { try { return await fn(); } catch (e) { console.error(e); toast('Erreur : ' + (e.message || e), 4000); } }
 
 function updateBadge() {
   const n = computeAlerts().count, b = $('#badge');
   b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
-  $('#modePill').textContent = Store.isCloud() ? (Store.session ? 'Partagé' : 'Non connecté') : 'Local';
+  $('#modePill').textContent = Store.isCloud() ? (Store.session ? (Store.clinic ? Store.clinic.name : 'Sans cabinet') : 'Non connecté') : 'Local';
 }
 function go(v) {
   if (view === 'scan' && v !== 'scan') stopScan();
@@ -199,22 +229,47 @@ async function onScan(text) {
   if (c.secondaryOnly) { toast('Ce code ne contient que le lot / la date. Scannez d\'abord le code produit.'); return resumeScan(); }
   if (!c.key) { toast('Code illisible'); return resumeScan(); }
   const p = S.products.find(x => x.code === c.key) || null;
-  pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: '', lookup: null };
-  showScanSheet();
-  if (!p && scanMode === 'in') lookupGudid(c);
+  const cat = !p ? catByCode(c.key) : null;
+  pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
+  if (!p && scanMode === 'in') { pending.lookup = cat ? null : { state: 'searching' }; showScanSheet(); lookupName(c); }
+  else showScanSheet();
 }
-async function lookupGudid(c) {
-  const di = c.type === 'HIBC' ? c.key : c.gtin; if (!di) return;
+const catByCode = code => S.catalog.find(x => x.code === code);
+function setLookup(c, info) {
+  if (!pending || pending.c !== c) return;
+  pending.lookup = info;
+  const inp = $('#pName');
+  if (info.name && inp && !inp.value) { inp.value = info.name; pending.name = info.name; }
+  const ic = $('#pCat'); if (info.category && ic && !ic.value) { ic.value = info.category; pending.cat = info.category; }
+  const h = $('#lookupHint'); if (h) h.textContent = lookupText(info);
+}
+function lookupText(L) {
+  if (!L || L.state === 'searching') return 'Recherche du nom dans EUDAMED…';
+  if (L.state === 'none') return 'Introuvable dans les bases publiques : saisissez le nom une fois.';
+  return 'Trouvé (' + L.source + ')' + (L.manufacturer ? ' · ' + L.manufacturer : '') + (L.reference ? ' · réf. ' + L.reference : '');
+}
+async function lookupName(c) {
+  const known = catByCode(c.key);
+  if (known) return setLookup(c, { state: 'found', name: known.name, manufacturer: known.manufacturer, reference: known.reference, source: known.source === 'Import' ? 'catalogue importé' : (known.source || 'catalogue'), category: known.category });
+  setLookup(c, { state: 'searching' });
+  let hit = null;
   try {
-    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000);
-    const r = await fetch('https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=' + encodeURIComponent(di), { signal: ctl.signal });
-    if (!r.ok) return;
-    const d = (await r.json())?.gudid?.device; if (!d || !pending || pending.c !== c) return;
-    const name = [d.brandName, d.versionModelNumber].filter(Boolean).join(' ');
-    pending.lookup = { name, company: d.companyName, desc: d.deviceDescription };
-    const inp = $('#pName'); if (inp && !inp.value) { inp.value = name; pending.name = name; }
-    const h = $('#lookupHint'); if (h) h.textContent = 'Trouvé dans la base FDA (GUDID) : ' + (d.companyName || '') + (d.deviceDescription ? ' — ' + d.deviceDescription : '');
-  } catch { /* base indisponible : saisie manuelle */ }
+    if (Store.isCloud() && Store.session) {
+      const { data, error } = await Store.sb.functions.invoke('lookup-udi', { body: { code: c.key } });
+      if (!error && data?.found) hit = data;
+    } else {
+      // Mode local : appel direct à GUDID (peut être bloqué par le navigateur)
+      const di = c.type === 'HIBC' ? c.key.replace(/^\+/, '') : c.gtin;
+      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000);
+      const r = await fetch('https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=' + encodeURIComponent(di), { signal: ctl.signal });
+      const d = r.ok ? (await r.json())?.gudid?.device : null;
+      if (d) hit = { name: [d.brandName, d.versionModelNumber].filter(Boolean).join(' '), manufacturer: d.companyName, source: 'GUDID (FDA)' };
+    }
+  } catch (e) { console.warn('recherche impossible', e); }
+  if (!hit) return setLookup(c, { state: 'none' });
+  setLookup(c, { state: 'found', ...hit });
+  // Mémorisé dans le catalogue partagé : plus de recherche pour ce code
+  safe(() => Store.putMany('catalog', [{ code: c.key, name: hit.name, manufacturer: hit.manufacturer || null, reference: hit.reference || null, category: null, source: hit.source, updated_at: new Date().toISOString() }], 'code'));
 }
 function showScanSheet() {
   const P = pending, p = P.p, isIn = P.mode === 'in';
@@ -228,7 +283,7 @@ function showScanSheet() {
     </div>
     ${!p ? (isIn ? `
       <label>Nom du produit</label><input id="pName" value="${esc(P.name)}" placeholder="ex. Composite A2 seringue 4 g">
-      <div class="hint" id="lookupHint">${P.lookup ? 'Trouvé dans la base FDA (GUDID)' : 'Recherche dans la base publique…'}</div>
+      <div class="hint" id="lookupHint">${lookupText(P.lookup)}</div>
       <div class="row"><div style="flex:2"><label>Catégorie</label><input id="pCat" list="cats" value="${esc(P.cat || '')}" placeholder="ex. Restauration"></div>
       <div style="flex:1"><label>Alerte si ≤</label><input id="pMin" type="number" min="0" value="${P.min ?? 1}"></div></div>`
       : `<div class="card" style="background:var(--redbg);color:var(--red)">Produit inconnu dans le stock : impossible de le sortir. Passez en « Entrée » pour l'enregistrer.</div>`) : ''}
@@ -373,6 +428,10 @@ function renderSettings() {
     <label>Alerter combien de jours avant la péremption</label><input id="sDays" type="number" min="0" value="${warnDays()}">
     <label><input type="checkbox" id="sAuto" style="width:auto" ${Settings.get('autoCam', true) ? 'checked' : ''}> Rallumer la caméra automatiquement</label>
   </div>
+  ${cloud && Store.clinic ? `<div class="card"><b>Cabinet : ${esc(Store.clinic.name)}</b>
+    <p class="hint">${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
+    ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
+  </div>` : ''}
   <div class="card"><b>Partage entre téléphones (Supabase)</b>
     <p class="hint">${cloud ? (Store.session ? 'Connecté : ' + esc(Store.session.user.email) : 'Configuré, connexion requise.') : 'Mode local : les données restent sur ce téléphone.'}</p>
     <label>URL du projet</label><input id="sUrl" value="${esc(Settings.get('sbUrl', ''))}" placeholder="https://xxxx.supabase.co">
@@ -386,13 +445,23 @@ function renderSettings() {
     <p class="hint">Un résumé des alertes s'affiche une fois par jour à l'ouverture de l'appli.</p>
     <button class="btn ghost block" id="sNotif">${'Notification' in window && Notification.permission === 'granted' ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
   </div>
+  <div class="card"><b>Catalogue produits</b>
+    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés dans EUDAMED y sont mémorisés automatiquement. Importez une liste fournisseur (Excel ou CSV avec une colonne code-barres et une colonne désignation) pour que les produits soient reconnus dès le premier scan.</p>
+    <label>Importer un fichier (.xlsx, .xls, .csv)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt">
+    ${S.catalog.length ? '<button class="btn danger block" style="margin-top:10px" id="sCatClear">Vider le catalogue</button>' : ''}
+  </div>
   <div class="card"><b>Données</b>
     <div class="row" style="margin-top:8px"><button class="btn ghost" style="flex:1" id="sCsv">Export Excel (CSV)</button><button class="btn ghost" style="flex:1" id="sJson">Sauvegarde</button></div>
     ${!cloud ? '<label>Restaurer une sauvegarde</label><input type="file" id="sImp" accept=".json">' : ''}
   </div>
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
-  <p class="hint" style="text-align:center">StockDent v1.0</p>`;
-  $('#sUser').onchange = e => Settings.set('user', e.target.value.trim());
+  <p class="hint" style="text-align:center">StockDent v1.2</p>`;
+  $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
+  $('#cCodeGo') && ($('#cCodeGo').onclick = () => safe(async () => {
+    const code = $('#cCode').value.trim(); if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
+    const { data, error } = await Store.sb.rpc('change_clinic_code', { p_code: code }); if (error) throw error;
+    if (data?.error) return toast(data.error); $('#cCode').value = ''; toast('Code du cabinet modifié');
+  }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
   $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); location.reload(); };
@@ -412,21 +481,129 @@ function renderSettings() {
   };
   $('#sJson').onclick = () => download('stockdent-sauvegarde-' + todayISO() + '.json', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements }), 'application/json');
   $('#sImp') && ($('#sImp').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.products)) throw 0; if (!confirm('Remplacer le stock actuel par cette sauvegarde ?')) return; Object.assign(S, { products: d.products, lots: d.lots || [], movements: d.movements || [] }); Store.saveLocal(); toast('Sauvegarde restaurée'); render(); } catch { toast('Fichier invalide'); } });
+  $('#sCat').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => importCatalog(f)); };
+  $('#sCatClear') && ($('#sCatClear').onclick = () => safe(async () => { if (!confirm('Vider tout le catalogue ? (le stock n\'est pas touché)')) return; await Store.clear('catalog'); renderSettings(); toast('Catalogue vidé'); }));
   $('#sTest').oninput = e => { $('#sTestOut').textContent = e.target.value ? JSON.stringify(StockParser.parseCode(e.target.value), null, 1) : ''; };
 }
 
+/* ---------- Import de catalogue (Excel / CSV) ---------- */
+function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ko(new Error('Chargement impossible : ' + src)); document.head.appendChild(s); }); }
+async function readTable(file) {
+  if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+  const buf = await file.arrayBuffer();
+  let wb;
+  if (/\.(csv|txt)$/i.test(file.name)) {
+    let text = new TextDecoder('utf-8').decode(buf);
+    if (text.includes('�')) text = new TextDecoder('windows-1252').decode(buf);   // export Excel français
+    wb = XLSX.read(text, { type: 'string', raw: true });
+  } else wb = XLSX.read(buf, { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' })
+    .map(r => r.map(v => typeof v === 'number' && Number.isInteger(v) ? String(v) : String(v ?? '').trim()));
+  const h = rows.findIndex(r => r.filter(Boolean).length >= 2);
+  if (h < 0) throw new Error('Fichier vide ou illisible');
+  return { header: rows[h], body: rows.slice(h + 1).filter(r => r.some(Boolean)) };
+}
+function guessColumns(header, body) {
+  const n = header.length, sample = body.slice(0, 200);
+  const score = (i, re) => sample.filter(r => re.test(r[i] || '')).length;
+  const byHeader = re => header.findIndex(x => re.test(x));
+  let code = byHeader(/ean|gtin|udi|code.?barre|barcode|^di$/i);
+  if (code < 0) { let best = 0; for (let i = 0; i < n; i++) { const sc = score(i, /^(\d{8}|\d{12,14}|\+[A-Z]\d{3}\S+)$/); if (sc > best) { best = sc; code = i; } } }
+  let name = byHeader(/d[ée]signation|libell|^nom|article|produit|description|intitul/i);
+  if (name < 0 || name === code) { let best = 0; for (let i = 0; i < n; i++) { if (i === code) continue; const avg = sample.reduce((a, r) => a + (r[i] || '').length, 0) / (sample.length || 1); if (avg > best) { best = avg; name = i; } } }
+  const cat = byHeader(/cat[ée]gor|famille|rayon|gamme/i);
+  return { code, name, cat };
+}
+async function importCatalog(file) {
+  toast('Lecture du fichier…');
+  const { header, body } = await readTable(file);
+  const g = guessColumns(header, body);
+  const opts = sel => header.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h || 'Colonne ' + (i + 1))}</option>`).join('');
+  const build = () => {
+    const ci = +$('#mCode').value, ni = +$('#mName').value, ki = +$('#mCat').value, out = new Map();
+    let skipped = 0;
+    for (const r of body) {
+      const key = r[ci] ? StockParser.parseCode(r[ci]).key : null, name = (r[ni] || '').trim();
+      if (!key || !name) { skipped++; continue; }
+      out.set(key, { code: key, name, manufacturer: null, reference: null, category: ki >= 0 ? (r[ki] || null) : null, source: 'Import', updated_at: new Date().toISOString() });
+    }
+    return { rows: [...out.values()], skipped };
+  };
+  openSheet(`<h3>Importer le catalogue</h3><p class="hint">${esc(file.name)} · ${body.length} ligne(s). Vérifiez les colonnes :</p>
+    <label>Colonne code-barres (EAN / GTIN / UDI)</label><select id="mCode">${opts(g.code)}</select>
+    <label>Colonne désignation</label><select id="mName">${opts(g.name)}</select>
+    <label>Colonne catégorie (facultatif)</label><select id="mCat"><option value="-1">— aucune —</option>${opts(g.cat)}</select>
+    <div class="card" id="mPrev" style="font-size:13px"></div>
+    <div class="row"><button class="btn ghost" style="flex:1" id="mNo">Annuler</button><button class="btn" style="flex:2" id="mGo">Importer</button></div>`);
+  const prev = () => { const { rows, skipped } = build(); $('#mPrev').innerHTML = `<b>${rows.length}</b> référence(s) valides${skipped ? `, ${skipped} ligne(s) ignorée(s) (sans code ou sans nom)` : ''}<br>` + rows.slice(0, 5).map(r => `<div class="code">${esc(r.code)} → ${esc(r.name)}</div>`).join(''); $('#mGo').disabled = !rows.length; };
+  ['#mCode', '#mName', '#mCat'].forEach(id => $(id).onchange = prev); prev();
+  $('#mNo').onclick = closeSheet;
+  $('#mGo').onclick = () => safe(async () => {
+    const { rows } = build(); $('#mGo').disabled = true; $('#mGo').textContent = 'Import en cours…';
+    await Store.putMany('catalog', rows, 'code');
+    closeSheet(); renderSettings(); toast(rows.length + ' référence(s) importée(s)');
+  });
+}
+
 /* ---------- Connexion Supabase ---------- */
-function showLogin() {
-  openSheet(`<h3>Connexion au stock partagé</h3><p class="hint">Utilisez le compte du cabinet (ou le vôtre).</p>
+async function enterCloud() {
+  await Store.load();
+  if (!Store.clinic) return showClinicSetup();
+  closeSheet(); render(); dailyNotify();
+}
+function showLogin(mode = 'in') {
+  const isNew = mode === 'new';
+  openSheet(`<h3>${isNew ? 'Créer un compte' : 'Connexion'}</h3>
+    <p class="hint">${isNew ? 'Chaque personne du cabinet a son propre compte. Vous rejoindrez ensuite votre cabinet (ou le créerez).' : 'Connectez-vous avec votre compte StockDent.'}</p>
     <label>E-mail</label><input id="lEmail" type="email" autocomplete="username">
-    <label>Mot de passe</label><input id="lPass" type="password" autocomplete="current-password">
-    <button class="btn block" style="margin-top:14px" id="lGo">Se connecter</button>
-    <button class="btn ghost block" style="margin-top:8px" id="lNew">Créer un compte</button>
-    <button class="btn danger block" style="margin-top:8px" id="lLocal">Utiliser en local</button>`);
+    <label>Mot de passe${isNew ? ' (6 caractères minimum)' : ''}</label><input id="lPass" type="password" autocomplete="${isNew ? 'new-password' : 'current-password'}">
+    <button class="btn block" style="margin-top:14px" id="lGo">${isNew ? 'Créer mon compte' : 'Se connecter'}</button>
+    <button class="btn ghost block" style="margin-top:8px" id="lSwitch">${isNew ? 'J\'ai déjà un compte' : 'Créer un compte'}</button>
+    <button class="btn danger block" style="margin-top:8px" id="lLocal">Utiliser en local (sans partage)</button>`);
   const creds = () => ({ email: $('#lEmail').value.trim(), password: $('#lPass').value });
-  $('#lGo').onclick = () => safe(async () => { const { error } = await Store.sb.auth.signInWithPassword(creds()); if (error) throw error; const { data } = await Store.sb.auth.getSession(); Store.session = data.session; closeSheet(); await Store.load(); render(); dailyNotify(); });
-  $('#lNew').onclick = () => safe(async () => { const { data, error } = await Store.sb.auth.signUp(creds()); if (error) throw error; if (!data.session) toast('Compte créé : confirmez l\'e-mail reçu puis connectez-vous', 5000); else { Store.session = data.session; closeSheet(); await Store.load(); render(); } });
+  $('#lSwitch').onclick = () => showLogin(isNew ? 'in' : 'new');
+  $('#lGo').onclick = () => safe(async () => {
+    const c = creds(); if (!c.email || !c.password) return toast('E-mail et mot de passe obligatoires');
+    if (isNew) {
+      const { data, error } = await Store.sb.auth.signUp(c); if (error) throw error;
+      if (!data.session) return toast('Compte créé : confirmez l\'e-mail reçu, puis connectez-vous', 6000);
+      Store.session = data.session;
+    } else {
+      const { data, error } = await Store.sb.auth.signInWithPassword(c);
+      if (error) throw new Error(/invalid/i.test(error.message) ? 'E-mail ou mot de passe incorrect' : error.message);
+      Store.session = data.session;
+    }
+    await enterCloud();
+  });
   $('#lLocal').onclick = () => { Settings.set('sbUrl', ''); Settings.set('sbKey', ''); location.reload(); };
+}
+function showClinicSetup(tab = 'join') {
+  const create = tab === 'create';
+  openSheet(`<h3>Votre cabinet dentaire</h3>
+    <p class="hint">Connecté : ${esc(Store.session?.user?.email || '')}. Chaque compte est rattaché à un seul cabinet et ne voit que son stock.</p>
+    <div class="seg" style="margin:10px 0"><button class="in ${!create ? 'on' : ''}" data-t="join">Rejoindre un cabinet</button><button class="in ${create ? 'on' : ''}" data-t="create">Créer un cabinet</button></div>
+    <label>Nom du cabinet</label><input id="kName" placeholder="ex. Cabinet dentaire des Lilas" autocomplete="organization">
+    <label>${create ? 'Choisissez un code à 6 chiffres' : 'Code du cabinet (6 chiffres)'}</label><input id="kCode" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+    ${create ? '<label>Confirmez le code</label><input id="kCode2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">' : ''}
+    <label>Votre prénom (affiché dans l'historique)</label><input id="kUser" value="${esc(Settings.get('user', ''))}">
+    <p class="hint">${create ? 'Communiquez ensuite le nom exact du cabinet et ce code aux personnes à ajouter.' : 'Demandez le nom exact du cabinet et son code à l\'administrateur.'}</p>
+    <button class="btn block" id="kGo">${create ? 'Créer le cabinet' : 'Rejoindre'}</button>
+    <button class="btn ghost block" style="margin-top:8px" id="kOut">Se déconnecter</button>`);
+  document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => showClinicSetup(b.dataset.t));
+  $('#kOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
+  $('#kGo').onclick = () => safe(async () => {
+    const name = $('#kName').value.trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
+    if (name.length < 3) return toast('Indiquez le nom du cabinet');
+    if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
+    if (create && code !== $('#kCode2').value.trim()) return toast('Les deux codes ne correspondent pas');
+    if (user) Settings.set('user', user);
+    const { data, error } = await Store.sb.rpc(create ? 'create_clinic' : 'join_clinic', { p_name: name, p_code: code, p_display_name: user || null });
+    if (error) throw error;
+    if (data?.error) return toast(data.error, 4500);
+    toast(create ? 'Cabinet créé' : 'Bienvenue dans ' + data.name);
+    await enterCloud();
+  });
 }
 
 /* ---------- Notification quotidienne ---------- */
@@ -445,9 +622,11 @@ async function dailyNotify() {
   await safe(() => Store.init());
   await safe(() => Store.load());
   render();
-  if (Store.isCloud() && !Store.session) showLogin(); else dailyNotify();
+  if (Store.isCloud() && !Store.session) showLogin();
+  else if (Store.isCloud() && !Store.clinic) showClinicSetup();
+  else dailyNotify();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && !$('#sheetBg').classList.contains('open'))
+    if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
       safe(async () => { await Store.load(); if (view !== 'scan') render(); else updateBadge(); });
   });
 })();
