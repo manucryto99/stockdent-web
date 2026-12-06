@@ -15,15 +15,22 @@ const Settings = {
   set(k, v) { const a = this.all(); a[k] = v; localStorage.setItem(this._k, JSON.stringify(a)); }
 };
 
+/* ---------- Serveur partagé par défaut (clé publique : sans compte connecté, elle ne donne accès à rien) ---------- */
+const DEFAULT_SB = { url: 'https://oltujhxjdhwlgymsglsx.supabase.co', key: 'sb_publishable_JaRaUTzgkJWnpgyKtMukBQ_2I5kIHlT' };
+function sbConfig() {
+  if (Settings.get('localOnly')) return null;
+  return { url: Settings.get('sbUrl') || DEFAULT_SB.url, key: Settings.get('sbKey') || DEFAULT_SB.key };
+}
+
 /* ---------- Données : local ou Supabase ---------- */
 const S = { products: [], lots: [], movements: [], catalog: [] };
 const Store = {
   sb: null, session: null, clinic: null,
   isCloud() { return !!this.sb; },
   async init() {
-    const url = Settings.get('sbUrl'), key = Settings.get('sbKey');
-    if (url && key && window.supabase) {
-      this.sb = window.supabase.createClient(url, key);
+    const cfg = sbConfig();
+    if (cfg && window.supabase) {
+      this.sb = window.supabase.createClient(cfg.url, cfg.key);
       const { data } = await this.sb.auth.getSession();
       this.session = data.session;
       this.sb.auth.onAuthStateChange((_e, s) => { this.session = s; });
@@ -432,12 +439,17 @@ function renderSettings() {
     <p class="hint">${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
-  <div class="card"><b>Partage entre téléphones (Supabase)</b>
-    <p class="hint">${cloud ? (Store.session ? 'Connecté : ' + esc(Store.session.user.email) : 'Configuré, connexion requise.') : 'Mode local : les données restent sur ce téléphone.'}</p>
-    <label>URL du projet</label><input id="sUrl" value="${esc(Settings.get('sbUrl', ''))}" placeholder="https://xxxx.supabase.co">
-    <label>Clé publique (anon / publishable)</label><input id="sKey" value="${esc(Settings.get('sbKey', ''))}">
-    <div class="row" style="margin-top:10px"><button class="btn" style="flex:1" id="sSave">Enregistrer</button>
-    ${cloud && Store.session ? '<button class="btn ghost" id="sOut">Déconnexion</button>' : ''}${cloud ? '<button class="btn danger" id="sOff">Repasser en local</button>' : ''}</div>
+  <div class="card"><b>Compte et partage</b>
+    <p class="hint">${cloud ? (Store.session ? 'Connecté : ' + esc(Store.session.user.email) : 'Connexion requise.') : 'Mode local : les données restent sur ce téléphone, sans partage.'}</p>
+    <div class="row" style="margin-top:6px">
+    ${cloud && Store.session ? '<button class="btn ghost" style="flex:1" id="sOut">Déconnexion</button>' : ''}
+    ${cloud ? '<button class="btn danger" style="flex:1" id="sOff">Utiliser en local</button>' : '<button class="btn" style="flex:1" id="sOn">Activer le partage (compte + cabinet)</button>'}</div>
+    <details style="margin-top:10px"><summary class="hint">Serveur personnalisé (avancé)</summary>
+      <p class="hint">Laisser vide pour utiliser le serveur StockDent.</p>
+      <label>URL du projet</label><input id="sUrl" value="${esc(Settings.get('sbUrl', ''))}" placeholder="${esc(DEFAULT_SB.url)}">
+      <label>Clé publique (anon / publishable)</label><input id="sKey" value="${esc(Settings.get('sbKey', ''))}">
+      <button class="btn ghost block" style="margin-top:8px" id="sSave">Enregistrer</button>
+    </details>
     ${!cloud && S.products.length ? '<p class="hint">Après connexion, utilisez « Envoyer les données locales » pour transférer ce stock dans la base partagée.</p>' : ''}
     ${cloud && Store.session && localStorage.getItem('sd_data') ? '<button class="btn ghost block" style="margin-top:8px" id="sPush">Envoyer les données locales vers Supabase</button>' : ''}
   </div>
@@ -455,7 +467,7 @@ function renderSettings() {
     ${!cloud ? '<label>Restaurer une sauvegarde</label><input type="file" id="sImp" accept=".json">' : ''}
   </div>
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
-  <p class="hint" style="text-align:center">StockDent v1.2</p>`;
+  <p class="hint" style="text-align:center">StockDent v1.3</p>`;
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
   $('#cCodeGo') && ($('#cCodeGo').onclick = () => safe(async () => {
     const code = $('#cCode').value.trim(); if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
@@ -464,9 +476,10 @@ function renderSettings() {
   }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
-  $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); location.reload(); };
+  $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); Settings.set('localOnly', false); location.reload(); };
+  $('#sOn') && ($('#sOn').onclick = () => { Settings.set('localOnly', false); location.reload(); });
   $('#sOut') && ($('#sOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); });
-  $('#sOff') && ($('#sOff').onclick = () => { if (confirm('Repasser en mode local sur ce téléphone ?')) { Settings.set('sbUrl', ''); Settings.set('sbKey', ''); location.reload(); } });
+  $('#sOff') && ($('#sOff').onclick = () => { if (confirm('Utiliser l\'appli en local sur ce téléphone (sans partage) ?')) { Settings.set('localOnly', true); location.reload(); } });
   $('#sPush') && ($('#sPush').onclick = () => safe(async () => {
     const d = JSON.parse(localStorage.getItem('sd_data') || '{}');
     if (!confirm(`Envoyer ${d.products?.length || 0} produits et ${d.lots?.length || 0} lots vers la base partagée ?`)) return;
@@ -576,7 +589,7 @@ function showLogin(mode = 'in') {
     }
     await enterCloud();
   });
-  $('#lLocal').onclick = () => { Settings.set('sbUrl', ''); Settings.set('sbKey', ''); location.reload(); };
+  $('#lLocal').onclick = () => { Settings.set('localOnly', true); location.reload(); };
 }
 function showClinicSetup(tab = 'join') {
   const create = tab === 'create';
