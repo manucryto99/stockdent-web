@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.7.1';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -467,6 +467,7 @@ function renderSettings() {
   ${cloud && Store.clinic ? `<div class="card"><b>Cabinet : ${esc(Store.clinic.name)}</b>
     <p class="hint"><span class="tag ${Store.clinic.access === 'expired' ? 'red' : Store.clinic.access === 'trial' ? 'amb' : 'ok'}">${esc(accessLabel(Store.clinic))}</span><br>${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
     <button class="btn ghost block" id="cTeam">${Store.clinic.role === 'admin' ? 'Gérer l\'équipe' : 'Voir l\'équipe'}</button>
+    ${Store.clinic.role === 'admin' ? `<label>Nom du cabinet</label><div class="row"><input id="cName" value="${esc(Store.clinic.name)}" maxlength="80"><button class="btn" id="cNameGo">Renommer</button></div>` : ''}
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
   ${cloud && Store.isAdmin ? `<div class="card"><b>Administration StockDent</b><p class="hint">Comptes, cabinets et activité sur toute la plateforme.</p><button class="btn block" id="sAdmin">Ouvrir le tableau de bord</button></div>` : ''}
@@ -503,6 +504,13 @@ function renderSettings() {
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
   <p class="hint" style="text-align:center">StockDent v${APP_VERSION}</p>`;
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
+  $('#cNameGo') && ($('#cNameGo').onclick = () => safe(async () => {
+    const name = $('#cName').value.trim(); if (name === Store.clinic.name) return toast('Nom inchangé');
+    if (!confirm('Renommer le cabinet en « ' + name + ' » ?\nLes membres devront utiliser ce nouveau nom pour inviter quelqu\'un.')) return;
+    const { data, error } = await Store.sb.rpc('rename_clinic', { p_name: name }); if (error) throw error;
+    if (data?.error) return toast(data.error, 4000);
+    Store.clinic.name = data.name; toast('Cabinet renommé'); render();
+  }));
   $('#cCodeGo') && ($('#cCodeGo').onclick = () => safe(async () => {
     const code = $('#cCode').value.trim(); if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
     const { data, error } = await Store.sb.rpc('change_clinic_code', { p_code: code }); if (error) throw error;
