@@ -25,7 +25,7 @@ function sbConfig() {
 /* ---------- Données : local ou Supabase ---------- */
 const S = { products: [], lots: [], movements: [], catalog: [] };
 const Store = {
-  sb: null, session: null, clinic: null,
+  sb: null, session: null, clinic: null, isAdmin: false,
   isCloud() { return !!this.sb; },
   async init() {
     const cfg = sbConfig();
@@ -42,6 +42,7 @@ const Store = {
       const { data: cl, error: ce } = await this.sb.rpc('my_clinic');
       if (ce) throw ce;
       this.clinic = cl;
+      try { const { data: ad } = await this.sb.rpc('is_platform_admin'); this.isAdmin = ad === true; } catch { this.isAdmin = false; }
       if (!cl) { S.products = []; S.lots = []; S.movements = []; S.catalog = []; return; }
       const [p, l, m] = await Promise.all([
         this.all('products', 'name'), this.all('lots', 'id'),
@@ -439,6 +440,7 @@ function renderSettings() {
     <p class="hint">${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
+  ${cloud && Store.isAdmin ? `<div class="card"><b>Administration StockDent</b><p class="hint">Comptes, cabinets et activité sur toute la plateforme.</p><button class="btn block" id="sAdmin">Ouvrir le tableau de bord</button></div>` : ''}
   <div class="card"><b>Compte et partage</b>
     <p class="hint">${cloud ? (Store.session ? 'Connecté : ' + esc(Store.session.user.email) : 'Connexion requise.') : 'Mode local : les données restent sur ce téléphone, sans partage.'}</p>
     <div class="row" style="margin-top:6px">
@@ -467,7 +469,7 @@ function renderSettings() {
     ${!cloud ? '<label>Restaurer une sauvegarde</label><input type="file" id="sImp" accept=".json">' : ''}
   </div>
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
-  <p class="hint" style="text-align:center">StockDent v1.3</p>`;
+  <p class="hint" style="text-align:center">StockDent v1.4</p>`;
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
   $('#cCodeGo') && ($('#cCodeGo').onclick = () => safe(async () => {
     const code = $('#cCode').value.trim(); if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
@@ -477,6 +479,7 @@ function renderSettings() {
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
   $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); Settings.set('localOnly', false); location.reload(); };
+  $('#sAdmin') && ($('#sAdmin').onclick = () => safe(showAdmin));
   $('#sOn') && ($('#sOn').onclick = () => { Settings.set('localOnly', false); location.reload(); });
   $('#sOut') && ($('#sOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); });
   $('#sOff') && ($('#sOff').onclick = () => { if (confirm('Utiliser l\'appli en local sur ce téléphone (sans partage) ?')) { Settings.set('localOnly', true); location.reload(); } });
@@ -557,6 +560,32 @@ async function importCatalog(file) {
     await Store.putMany('catalog', rows, 'code');
     closeSheet(); renderSettings(); toast(rows.length + ' référence(s) importée(s)');
   });
+}
+
+/* ---------- Administration de la plateforme ---------- */
+async function showAdmin() {
+  openSheet('<h3>Administration</h3><p class="hint">Chargement…</p>');
+  const { data: d, error } = await Store.sb.rpc('admin_stats');
+  if (error) throw error;
+  if (d?.error) { closeSheet(); return toast(d.error); }
+  const price = 5, fmt = v => v ? new Date(v).toLocaleDateString('fr-FR') : '—';
+  const tile = (n, l) => `<div class="card" style="flex:1;margin:4px;padding:10px;text-align:center"><div style="font-size:24px;font-weight:700">${n}</div><div class="hint">${l}</div></div>`;
+  openSheet(`<h3>Administration StockDent</h3><p class="hint">Mis à jour le ${new Date().toLocaleString('fr-FR')}</p>
+    <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
+    <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
+    <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu potentiel : ${(d.users_with_clinic * price).toLocaleString('fr-FR')} € / mois</b><div style="font-size:13px">${d.users_with_clinic} utilisateur(s) rattaché(s) × ${price} € (estimation, hors commission Google)</div></div>
+    <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
+    <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item"><div class="grow"><div class="t">${esc(c.name)}</div>
+      <div class="s">créé le ${fmt(c.created_at)} · ${c.products} produit(s) · ${c.moves_30d} mouvement(s) sur 30 j · dernière activité ${fmt(c.last_activity)}</div></div><div class="qty">${c.members}</div></div>`).join('') || '<div class="hint">Aucun cabinet</div>'}</div>
+    <h2 style="margin-left:0">Comptes (${d.users})</h2>
+    <div class="card list" style="padding:2px 12px">${d.user_list.map(u => `<div class="item"><div class="grow"><div class="t">${esc(u.email)}</div>
+      <div class="s">créé le ${fmt(u.created_at)} · ${u.clinic ? esc(u.clinic) + (u.role === 'admin' ? ' (admin)' : '') : '<span class="tag amb">sans cabinet</span>'} · dernière connexion ${fmt(u.last_sign_in_at)}</div></div></div>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="aCsv">Export CSV</button><button class="btn" style="flex:1" id="aClose">Fermer</button></div>`);
+  $('#aClose').onclick = closeSheet;
+  $('#aCsv').onclick = () => {
+    const rows = [['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle']].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
+    download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
+  };
 }
 
 /* ---------- Connexion Supabase ---------- */
