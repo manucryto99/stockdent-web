@@ -1,6 +1,8 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
+const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
+const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
@@ -34,7 +36,7 @@ const Store = {
       this.sb = window.supabase.createClient(cfg.url, cfg.key);
       const { data } = await this.sb.auth.getSession();
       this.session = data.session;
-      this.sb.auth.onAuthStateChange((_e, s) => { this.session = s; });
+      this.sb.auth.onAuthStateChange((e, s) => { this.session = s; if (e === 'PASSWORD_RECOVERY') setTimeout(() => showNewPassword(), 300); });
     }
   },
   async load() {
@@ -162,7 +164,7 @@ let view = 'scan', scanMode = Settings.get('scanMode', 'in');
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms); }
 function openSheet(html) { $('#sheet').innerHTML = html; $('#sheetBg').classList.add('open'); }
 function closeSheet() { $('#sheetBg').classList.remove('open'); $('#sheet').innerHTML = ''; }
-const sheetLocked = () => Store.isCloud() && (!Store.session || !Store.clinic);
+const sheetLocked = () => Store.isCloud() && (!Store.session || !Store.clinic || Store.clinic.access === 'expired');
 $('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg' && !sheetLocked()) { closeSheet(); if (view === 'scan') resumeScan(); } });
 async function safe(fn) { try { return await fn(); } catch (e) { console.error(e); toast('Erreur : ' + (e.message || e), 4000); } }
 
@@ -170,6 +172,30 @@ function updateBadge() {
   const n = computeAlerts().count, b = $('#badge');
   b.hidden = !n; b.textContent = n > 99 ? '99+' : n;
   $('#modePill').textContent = Store.isCloud() ? (Store.session ? (Store.clinic ? Store.clinic.name : 'Sans cabinet') : 'Non connecté') : 'Local';
+  // Bandeau d'essai gratuit
+  let note = $('#planNote');
+  if (!note) { note = document.createElement('div'); note.id = 'planNote'; $('header').insertBefore(note, $('header .bar')); }
+  const c = Store.isCloud() && Store.clinic;
+  if (c && c.access === 'trial') {
+    const d = Math.max(0, Math.ceil((new Date(c.trial_ends_at) - new Date()) / 86400000));
+    note.className = 'plannote' + (d <= 3 ? ' soon' : '');
+    note.textContent = `Essai gratuit : ${d} jour${d > 1 ? 's' : ''} restant${d > 1 ? 's' : ''} (jusqu'au ${new Date(c.trial_ends_at).toLocaleDateString('fr-FR')})`;
+    note.hidden = false;
+  } else note.hidden = true;
+}
+const accessLabel = c => ({ free: 'Offert', active: 'Abonnement actif' + (c.paid_until ? ' jusqu\'au ' + new Date(c.paid_until).toLocaleDateString('fr-FR') : ''),
+  trial: 'Essai gratuit jusqu\'au ' + new Date(c.trial_ends_at).toLocaleDateString('fr-FR'), expired: 'Essai terminé' })[c.access] || '';
+function showExpired() {
+  const admin = Store.clinic.role === 'admin';
+  openSheet(`<h3>Période d'essai terminée</h3>
+    <p>L'essai gratuit de 14 jours du cabinet <b>${esc(Store.clinic.name)}</b> est terminé.</p>
+    <p class="hint">${admin ? 'Pour continuer à utiliser StockDent, activez l\'abonnement du cabinet.' : 'L\'administrateur du cabinet doit activer l\'abonnement.'} L'abonnement en ligne arrive très bientôt${SUPPORT_EMAIL ? ` ; en attendant, écrivez à <a href="mailto:${esc(SUPPORT_EMAIL)}">${esc(SUPPORT_EMAIL)}</a>` : ''}. Vos données sont conservées.</p>
+    <button class="btn ghost block" id="xCsv">Exporter mon stock (Excel)</button>
+    <button class="btn ghost block" style="margin-top:8px" id="xRe">J'ai activé l'abonnement : actualiser</button>
+    <button class="btn danger block" style="margin-top:8px" id="xOut">Se déconnecter</button>`);
+  $('#xCsv').onclick = exportStockCsv;
+  $('#xRe').onclick = () => safe(enterCloud);
+  $('#xOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
 }
 function go(v) {
   if (view === 'scan' && v !== 'scan') stopScan();
@@ -438,7 +464,8 @@ function renderSettings() {
     <label><input type="checkbox" id="sAuto" style="width:auto" ${Settings.get('autoCam', true) ? 'checked' : ''}> Rallumer la caméra automatiquement</label>
   </div>
   ${cloud && Store.clinic ? `<div class="card"><b>Cabinet : ${esc(Store.clinic.name)}</b>
-    <p class="hint">${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
+    <p class="hint"><span class="tag ${Store.clinic.access === 'expired' ? 'red' : Store.clinic.access === 'trial' ? 'amb' : 'ok'}">${esc(accessLabel(Store.clinic))}</span><br>${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
+    <button class="btn ghost block" id="cTeam">${Store.clinic.role === 'admin' ? 'Gérer l\'équipe' : 'Voir l\'équipe'}</button>
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
   ${cloud && Store.isAdmin ? `<div class="card"><b>Administration StockDent</b><p class="hint">Comptes, cabinets et activité sur toute la plateforme.</p><button class="btn block" id="sAdmin">Ouvrir le tableau de bord</button></div>` : ''}
@@ -456,6 +483,9 @@ function renderSettings() {
     ${!cloud && S.products.length ? '<p class="hint">Après connexion, utilisez « Envoyer les données locales » pour transférer ce stock dans la base partagée.</p>' : ''}
     ${cloud && Store.session && localStorage.getItem('sd_data') ? '<button class="btn ghost block" style="margin-top:8px" id="sPush">Envoyer les données locales vers Supabase</button>' : ''}
   </div>
+  ${cloud && Store.session ? `<div class="card"><b>Mon compte</b><p class="hint">${esc(Store.session.user.email)}</p>
+    ${Store.clinic ? '<button class="btn ghost block" id="cLeave">Quitter le cabinet</button>' : ''}
+    <button class="btn danger block" style="margin-top:8px" id="cDel">Supprimer mon compte</button></div>` : ''}
   <div class="card"><b>Notifications</b>
     <p class="hint">Un résumé des alertes s'affiche une fois par jour à l'ouverture de l'appli.</p>
     <button class="btn ghost block" id="sNotif">${'Notification' in window && Notification.permission === 'granted' ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
@@ -480,6 +510,15 @@ function renderSettings() {
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
   $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); Settings.set('localOnly', false); location.reload(); };
+  $('#cTeam') && ($('#cTeam').onclick = () => safe(showTeam));
+  $('#cLeave') && ($('#cLeave').onclick = () => safe(async () => {
+    const last = Store.clinic.members <= 1;
+    if (!confirm(last ? 'Vous êtes le dernier membre : quitter supprimera le cabinet et TOUT son stock. Continuer ?' : 'Quitter le cabinet « ' + Store.clinic.name + ' » ?')) return;
+    const { data, error } = await Store.sb.rpc('leave_clinic'); if (error) throw error;
+    if (data?.error) return toast(data.error, 4500);
+    toast('Vous avez quitté le cabinet'); await enterCloud();
+  }));
+  $('#cDel') && ($('#cDel').onclick = () => safe(showDeleteAccount));
   $('#sAdmin') && ($('#sAdmin').onclick = () => safe(showAdmin));
   $('#sOn') && ($('#sOn').onclick = () => { Settings.set('localOnly', false); location.reload(); });
   $('#sOut') && ($('#sOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); });
@@ -491,11 +530,8 @@ function renderSettings() {
     localStorage.removeItem('sd_data'); await Store.load(); render(); toast('Données envoyées');
   }));
   $('#sNotif').onclick = async () => { if (!('Notification' in window)) return toast('Notifications non prises en charge sur ce navigateur'); const r = await Notification.requestPermission(); renderSettings(); if (r === 'granted') { Settings.set('lastNotif', ''); dailyNotify(); } };
-  $('#sCsv').onclick = () => {
-    const rows = [['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte']];
-    for (const p of S.products) { const ls = lotsOf(p.id); if (!ls.length) rows.push([p.name, p.category || '', p.code || '', '', '', 0, p.min_qty ?? 1]); for (const l of ls) rows.push([p.name, p.category || '', p.code || '', l.lot || '', l.expiry || '', l.qty, p.min_qty ?? 1]); }
-    download('stock-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
-  };
+  $('#sCsv').onclick = exportStockCsv;
+
   $('#sJson').onclick = () => download('stockdent-sauvegarde-' + todayISO() + '.json', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements }), 'application/json');
   $('#sImp') && ($('#sImp').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.products)) throw 0; if (!confirm('Remplacer le stock actuel par cette sauvegarde ?')) return; Object.assign(S, { products: d.products, lots: d.lots || [], movements: d.movements || [] }); Store.saveLocal(); toast('Sauvegarde restaurée'); render(); } catch { toast('Fichier invalide'); } });
   $('#sCat').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => importCatalog(f)); };
@@ -563,6 +599,12 @@ async function importCatalog(file) {
   });
 }
 
+function exportStockCsv() {
+    const rows = [['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte']];
+    for (const p of S.products) { const ls = lotsOf(p.id); if (!ls.length) rows.push([p.name, p.category || '', p.code || '', '', '', 0, p.min_qty ?? 1]); for (const l of ls) rows.push([p.name, p.category || '', p.code || '', l.lot || '', l.expiry || '', l.qty, p.min_qty ?? 1]); }
+    download('stock-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
+}
+
 /* ---------- Administration de la plateforme ---------- */
 async function showAdmin() {
   openSheet('<h3>Administration</h3><p class="hint">Chargement…</p>');
@@ -574,26 +616,130 @@ async function showAdmin() {
   openSheet(`<h3>Administration StockDent</h3><p class="hint">Mis à jour le ${new Date().toLocaleString('fr-FR')}</p>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
-    <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu potentiel : ${(d.users_with_clinic * price).toLocaleString('fr-FR')} € / mois</b><div style="font-size:13px">${d.users_with_clinic} utilisateur(s) rattaché(s) × ${price} € (estimation, hors commission Google)</div></div>
+    <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
+    <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString('fr-FR')} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString('fr-FR')} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
-    <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item"><div class="grow"><div class="t">${esc(c.name)}</div>
-      <div class="s">créé le ${fmt(c.created_at)} · ${c.products} produit(s) · ${c.moves_30d} mouvement(s) sur 30 j · dernière activité ${fmt(c.last_activity)}</div></div><div class="qty">${c.members}</div></div>`).join('') || '<div class="hint">Aucun cabinet</div>'}</div>
+    <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item" style="flex-wrap:wrap" data-c="${c.id}"><div class="grow"><div class="t">${esc(c.name)}</div>
+      <div class="s"><span class="tag ${c.access === 'expired' ? 'red' : c.access === 'trial' ? 'amb' : 'ok'}">${esc(accessLabel(c))}</span> créé le ${fmt(c.created_at)} · ${c.products} produit(s) · ${c.moves_30d} mouvement(s) sur 30 j · dernière activité ${fmt(c.last_activity)}</div></div><div class="qty">${c.members}</div>
+      <div class="row" style="width:100%;gap:6px;margin-top:6px"><select class="aAct" style="flex:1;padding:7px"><option value="">Modifier l'accès…</option><option value="month">+1 mois payé</option><option value="year">+1 an payé</option><option value="trial">Essai +14 jours</option><option value="free">Offert</option><option value="stop">Couper l'accès</option></select></div></div>`).join('') || '<div class="hint">Aucun cabinet</div>'}</div>
     <h2 style="margin-left:0">Comptes (${d.users})</h2>
     <div class="card list" style="padding:2px 12px">${d.user_list.map(u => `<div class="item"><div class="grow"><div class="t">${esc(u.email)}</div>
       <div class="s">créé le ${fmt(u.created_at)} · ${u.clinic ? esc(u.clinic) + (u.role === 'admin' ? ' (admin)' : '') : '<span class="tag amb">sans cabinet</span>'} · dernière connexion ${fmt(u.last_sign_in_at)}</div></div></div>`).join('')}</div>
     <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="aCsv">Export CSV</button><button class="btn" style="flex:1" id="aClose">Fermer</button></div>`);
   $('#aClose').onclick = closeSheet;
+  document.querySelectorAll('#sheet .aAct').forEach(sel => sel.onchange = () => safe(async () => {
+    const a = sel.value; if (!a) return;
+    const name = sel.closest('.item').querySelector('.t').textContent;
+    if (!confirm(sel.selectedOptions[0].text + ' pour « ' + name + ' » ?')) { sel.value = ''; return; }
+    const { data: r, error: e } = await Store.sb.rpc('admin_set_plan', { p_clinic: sel.closest('.item').dataset.c, p_action: a });
+    if (e) throw e; if (r?.error) return toast(r.error);
+    toast('Accès mis à jour'); showAdmin();
+  }));
   $('#aCsv').onclick = () => {
     const rows = [['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle']].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
     download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
   };
 }
 
+/* ---------- Équipe du cabinet ---------- */
+async function showTeam() {
+  const { data: team, error } = await Store.sb.rpc('clinic_team'); if (error) throw error;
+  const admin = Store.clinic.role === 'admin';
+  openSheet(`<h3>Équipe · ${esc(Store.clinic.name)}</h3>
+    <div class="card list" style="padding:2px 12px">${team.map(m => `<div class="item" data-u="${m.user_id}"><div class="grow">
+      <div class="t">${esc(m.display_name || m.email)}${m.me ? ' (vous)' : ''}</div>
+      <div class="s">${esc(m.email)} · ${m.role === 'admin' ? '<span class="tag ok">administrateur</span>' : 'membre'}</div></div>
+      ${admin && !m.me ? `<button class="mini" data-a="role" title="Changer le rôle">${m.role === 'admin' ? '↓' : '★'}</button><button class="mini" data-a="del" title="Retirer">✕</button>` : ''}</div>`).join('')}</div>
+    ${admin ? '<p class="hint">★ nommer administrateur · ↓ repasser membre · ✕ retirer du cabinet (son compte est conservé).</p>' : ''}
+    <button class="btn block" id="tClose">Fermer</button>`);
+  $('#tClose').onclick = () => { closeSheet(); safe(async () => { await Store.load(); render(); }); };
+  document.querySelectorAll('#sheet .item .mini').forEach(b => b.onclick = () => safe(async () => {
+    const u = b.closest('.item').dataset.u, m = team.find(x => x.user_id === u);
+    let r;
+    if (b.dataset.a === 'role') r = await Store.sb.rpc('set_member_role', { p_user: u, p_role: m.role === 'admin' ? 'member' : 'admin' });
+    else { if (!confirm('Retirer ' + (m.display_name || m.email) + ' du cabinet ?')) return; r = await Store.sb.rpc('remove_member', { p_user: u }); }
+    if (r.error) throw r.error; if (r.data?.error) return toast(r.data.error, 4500);
+    toast('Équipe mise à jour'); showTeam();
+  }));
+}
+
+/* ---------- Suppression du compte ---------- */
+function showDeleteAccount() {
+  const last = Store.clinic && Store.clinic.members <= 1;
+  openSheet(`<h3>Supprimer mon compte</h3>
+    <p>Votre compte <b>${esc(Store.session.user.email)}</b> sera supprimé définitivement.</p>
+    <p class="hint">${last ? '<b>Vous êtes le seul membre du cabinet : le cabinet, son stock, son catalogue et son historique seront aussi supprimés.</b> Pensez à exporter votre stock avant.' : 'Le stock du cabinet est conservé pour les autres membres.'}</p>
+    ${last ? '<button class="btn ghost block" id="dCsv">Exporter mon stock (Excel)</button>' : ''}
+    <label>Tapez SUPPRIMER pour confirmer</label><input id="dConf" autocomplete="off">
+    <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="dNo">Annuler</button><button class="btn danger" style="flex:1" id="dGo">Supprimer</button></div>`);
+  $('#dCsv') && ($('#dCsv').onclick = exportStockCsv);
+  $('#dNo').onclick = closeSheet;
+  $('#dGo').onclick = () => safe(async () => {
+    if ($('#dConf').value.trim().toUpperCase() !== 'SUPPRIMER') return toast('Tapez SUPPRIMER pour confirmer');
+    const { data, error } = await Store.sb.rpc('delete_my_account'); if (error) throw error;
+    if (data?.error) return toast(data.error, 5000);
+    await Store.sb.auth.signOut().catch(() => { });
+    localStorage.removeItem('sd_data'); alert('Votre compte a été supprimé.'); location.reload();
+  });
+}
+
+/* ---------- Mot de passe oublié ---------- */
+function showForgot(email = '') {
+  openSheet(`<h3>Mot de passe oublié</h3>
+    <p class="hint">Saisissez votre e-mail : vous recevrez un code à 6 chiffres (et un lien) pour choisir un nouveau mot de passe.</p>
+    <label>E-mail</label><input id="fEmail" type="email" value="${esc(email)}" autocomplete="username">
+    <button class="btn block" style="margin-top:14px" id="fSend">Recevoir le code</button>
+    <button class="btn ghost block" style="margin-top:8px" id="fHave">J'ai déjà un code</button>
+    <button class="btn ghost block" style="margin-top:8px" id="fBack">Retour à la connexion</button>`);
+  $('#fBack').onclick = () => showLogin('in');
+  $('#fHave').onclick = () => { const e = $('#fEmail').value.trim(); if (!e) return toast('Indiquez votre e-mail'); showResetCode(e); };
+  $('#fSend').onclick = () => safe(async () => {
+    const e = $('#fEmail').value.trim(); if (!e) return toast('Indiquez votre e-mail');
+    $('#fSend').disabled = true;
+    const { error } = await Store.sb.auth.resetPasswordForEmail(e, { redirectTo: location.origin + location.pathname });
+    $('#fSend').disabled = false;
+    if (error) throw new Error(/rate|seconds/i.test(error.message) ? 'Trop de demandes : patientez quelques minutes avant de redemander un code' : error.message);
+    toast('E-mail envoyé (pensez aux spams)', 4000); showResetCode(e);
+  });
+}
+function showResetCode(email) {
+  openSheet(`<h3>Nouveau mot de passe</h3>
+    <p class="hint">Code envoyé à <b>${esc(email)}</b>. Il est valable environ une heure.</p>
+    <label>Code reçu par e-mail</label><input id="rCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+    <label>Nouveau mot de passe (6 caractères minimum)</label><input id="rPass" type="password" autocomplete="new-password">
+    <label>Confirmez le mot de passe</label><input id="rPass2" type="password" autocomplete="new-password">
+    <button class="btn block" style="margin-top:14px" id="rGo">Valider</button>
+    <button class="btn ghost block" style="margin-top:8px" id="rBack">Renvoyer un code</button>`);
+  $('#rBack').onclick = () => showForgot(email);
+  $('#rGo').onclick = () => safe(async () => {
+    const code = $('#rCode').value.replace(/\s/g, ''), p = $('#rPass').value;
+    if (!/^\d{6,10}$/.test(code)) return toast('Code invalide');
+    if (p.length < 6) return toast('Mot de passe trop court'); if (p !== $('#rPass2').value) return toast('Les mots de passe ne correspondent pas');
+    const v = await Store.sb.auth.verifyOtp({ email, token: code, type: 'recovery' });
+    if (v.error) throw new Error(/expired|invalid/i.test(v.error.message) ? 'Code incorrect ou expiré' : v.error.message);
+    const u = await Store.sb.auth.updateUser({ password: p }); if (u.error) throw u.error;
+    Store.session = v.data.session; toast('Mot de passe modifié'); await enterCloud();
+  });
+}
+function showNewPassword() {
+  openSheet(`<h3>Choisissez un nouveau mot de passe</h3>
+    <label>Nouveau mot de passe (6 caractères minimum)</label><input id="nPass" type="password" autocomplete="new-password">
+    <label>Confirmez le mot de passe</label><input id="nPass2" type="password" autocomplete="new-password">
+    <button class="btn block" style="margin-top:14px" id="nGo">Enregistrer</button>`);
+  $('#nGo').onclick = () => safe(async () => {
+    const p = $('#nPass').value; if (p.length < 6) return toast('Mot de passe trop court'); if (p !== $('#nPass2').value) return toast('Les mots de passe ne correspondent pas');
+    const { error } = await Store.sb.auth.updateUser({ password: p }); if (error) throw error;
+    toast('Mot de passe modifié'); history.replaceState(null, '', location.pathname); await enterCloud();
+  });
+}
+
 /* ---------- Connexion Supabase ---------- */
 async function enterCloud() {
   await Store.load();
   if (!Store.clinic) return showClinicSetup();
-  closeSheet(); render(); dailyNotify();
+  closeSheet(); render();
+  if (Store.clinic.access === 'expired') return showExpired();
+  dailyNotify();
 }
 function showLogin(mode = 'in') {
   const isNew = mode === 'new';
@@ -603,7 +749,9 @@ function showLogin(mode = 'in') {
     <label>Mot de passe${isNew ? ' (6 caractères minimum)' : ''}</label><input id="lPass" type="password" autocomplete="${isNew ? 'new-password' : 'current-password'}">
     <button class="btn block" style="margin-top:14px" id="lGo">${isNew ? 'Créer mon compte' : 'Se connecter'}</button>
     <button class="btn ghost block" style="margin-top:8px" id="lSwitch">${isNew ? 'J\'ai déjà un compte' : 'Créer un compte'}</button>
+    ${!isNew ? '<button class="btn ghost block" style="margin-top:8px" id="lForgot">Mot de passe oublié ?</button>' : ''}
     <button class="btn danger block" style="margin-top:8px" id="lLocal">Utiliser en local (sans partage)</button>`);
+  $('#lForgot') && ($('#lForgot').onclick = () => showForgot($('#lEmail').value.trim()));
   const creds = () => ({ email: $('#lEmail').value.trim(), password: $('#lPass').value });
   $('#lSwitch').onclick = () => showLogin(isNew ? 'in' : 'new');
   $('#lGo').onclick = () => safe(async () => {
@@ -668,6 +816,7 @@ async function dailyNotify() {
   render();
   if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
+  else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
   else dailyNotify();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
