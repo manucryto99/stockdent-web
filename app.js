@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.8';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -467,6 +467,7 @@ function renderSettings() {
   ${cloud && Store.clinic ? `<div class="card"><b>Cabinet : ${esc(Store.clinic.name)}</b>
     <p class="hint"><span class="tag ${Store.clinic.access === 'expired' ? 'red' : Store.clinic.access === 'trial' ? 'amb' : 'ok'}">${esc(accessLabel(Store.clinic))}</span><br>${Store.clinic.role === 'admin' ? 'Vous êtes administrateur' : 'Membre'} · ${Store.clinic.members} utilisateur(s). Pour ajouter quelqu'un : il crée son compte dans l'appli, choisit « Rejoindre un cabinet » et saisit le nom du cabinet et son code.</p>
     <button class="btn ghost block" id="cTeam">${Store.clinic.role === 'admin' ? 'Gérer l\'équipe' : 'Voir l\'équipe'}</button>
+    ${Store.clinic.role === 'admin' ? `<label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" id="cListed" style="width:auto" ${Store.clinic.listed ? 'checked' : ''}> Afficher le cabinet dans la liste des cabinets StockDent</label>` : ''}
     ${Store.clinic.role === 'admin' ? `<label>Nom du cabinet</label><div class="row"><input id="cName" value="${esc(Store.clinic.name)}" maxlength="80"><button class="btn" id="cNameGo">Renommer</button></div>` : ''}
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
@@ -504,6 +505,11 @@ function renderSettings() {
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
   <p class="hint" style="text-align:center">StockDent v${APP_VERSION}</p>`;
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
+  $('#cListed') && ($('#cListed').onchange = () => safe(async () => {
+    const v = $('#cListed').checked;
+    const { data, error } = await Store.sb.rpc('set_clinic_listed', { p_listed: v }); if (error) throw error;
+    if (data?.error) return toast(data.error); Store.clinic.listed = v; toast(v ? 'Cabinet visible dans la liste' : 'Cabinet retiré de la liste');
+  }));
   $('#cNameGo') && ($('#cNameGo').onclick = () => safe(async () => {
     const name = $('#cName').value.trim(); if (name === Store.clinic.name) return toast('Nom inchangé');
     if (!confirm('Renommer le cabinet en « ' + name + ' » ?\nLes membres devront utiliser ce nouveau nom pour inviter quelqu\'un.')) return;
@@ -709,6 +715,28 @@ function showDeleteAccount() {
   });
 }
 
+/* ---------- Confirmation de l'adresse e-mail ---------- */
+function showSignupCode(email, notConfirmed = false) {
+  openSheet(`<h3>Confirmez votre adresse e-mail</h3>
+    <p class="hint">${notConfirmed ? 'Votre adresse n\'est pas encore confirmée. ' : 'Compte créé. '}Un e-mail a été envoyé à <b>${esc(email)}</b> : saisissez le code qu'il contient, ou touchez son lien. Pensez aux spams.</p>
+    <label>Code reçu par e-mail</label><input id="sCodeIn" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+    <button class="btn block" style="margin-top:14px" id="sCodeGo">Confirmer</button>
+    <button class="btn ghost block" style="margin-top:8px" id="sCodeRe">Renvoyer l'e-mail</button>
+    <button class="btn ghost block" style="margin-top:8px" id="sCodeBack">Mauvaise adresse ? Recommencer</button>`);
+  $('#sCodeBack').onclick = () => showLogin('new');
+  $('#sCodeRe').onclick = () => safe(async () => {
+    const { error } = await Store.sb.auth.resend({ type: 'signup', email });
+    if (error) throw new Error(/rate|seconds/i.test(error.message) ? 'Patientez une minute avant de renvoyer l\'e-mail' : error.message);
+    toast('E-mail renvoyé');
+  });
+  $('#sCodeGo').onclick = () => safe(async () => {
+    const token = $('#sCodeIn').value.replace(/\s/g, ''); if (!/^\d{6,10}$/.test(token)) return toast('Code invalide');
+    const { data, error } = await Store.sb.auth.verifyOtp({ email, token, type: 'signup' });
+    if (error) throw new Error(/expired|invalid/i.test(error.message) ? 'Code incorrect ou expiré' : error.message);
+    Store.session = data.session; toast('Adresse confirmée'); await enterCloud();
+  });
+}
+
 /* ---------- Mot de passe oublié ---------- */
 function showForgot(email = '') {
   openSheet(`<h3>Mot de passe oublié</h3>
@@ -799,10 +827,11 @@ function showLogin(mode = 'in') {
     }
     if (isNew) {
       const { data, error } = await Store.sb.auth.signUp(c); if (error) throw error;
-      if (!data.session) return toast('Compte créé : confirmez l\'e-mail reçu, puis connectez-vous', 6000);
+      if (!data.session) return showSignupCode(c.email);
       Store.session = data.session;
     } else {
       const { data, error } = await Store.sb.auth.signInWithPassword(c);
+      if (error && /not confirmed/i.test(error.message)) return showSignupCode(c.email, true);
       if (error) throw new Error(/invalid/i.test(error.message) ? 'E-mail ou mot de passe incorrect' : error.message);
       Store.session = data.session;
     }
@@ -810,20 +839,25 @@ function showLogin(mode = 'in') {
   });
   $('#lLocal').onclick = () => { Settings.set('localOnly', true); location.reload(); };
 }
-function showClinicSetup(tab = 'join') {
+async function showClinicSetup(tab = 'join') {
   const create = tab === 'create';
+  let listed = [];
+  if (!create) { try { const { data } = await Store.sb.rpc('list_clinics'); listed = data || []; } catch { } }
   openSheet(`<h3>Votre cabinet dentaire</h3>
     <p class="hint">Connecté : ${esc(Store.session?.user?.email || '')}. Chaque compte est rattaché à un seul cabinet et ne voit que son stock.</p>
     <div class="seg" style="margin:10px 0"><button class="in ${!create ? 'on' : ''}" data-t="join">Rejoindre un cabinet</button><button class="in ${create ? 'on' : ''}" data-t="create">Créer un cabinet</button></div>
-    <label>Nom du cabinet</label><input id="kName" placeholder="ex. Cabinet dentaire des Lilas" autocomplete="off">
+    ${!create && listed.length ? `<label>Choisissez votre cabinet</label><select id="kPick"><option value="">— Choisir dans la liste —</option>${listed.map(n => `<option>${esc(n)}</option>`).join('')}<option value="__other">Mon cabinet n'est pas dans la liste</option></select>` : ''}
+    <div id="kNameBox" ${!create && listed.length ? 'hidden' : ''}><label>${!create && listed.length ? 'Nom exact du cabinet' : 'Nom du cabinet'}</label><input id="kName" placeholder="ex. Cabinet dentaire des Lilas" autocomplete="off"></div>
     <div id="kSug" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
     <label>${create ? 'Choisissez un code à 6 chiffres' : 'Code du cabinet (6 chiffres)'}</label><input id="kCode" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
     ${create ? '<label>Confirmez le code</label><input id="kCode2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">' : ''}
+    ${create ? `<label class="card" style="display:flex;gap:10px;align-items:flex-start;background:var(--okbg);color:var(--ok);margin:12px 0 0;cursor:pointer"><input type="checkbox" id="kListed" checked style="width:auto;margin-top:3px"><span><b>Afficher mon cabinet dans la liste</b><br><span style="font-size:13px">Les membres de votre équipe le trouveront plus facilement. Le code reste secret. Modifiable dans Réglages.</span></span></label>` : ''}
     <label>Votre prénom (affiché dans l'historique)</label><input id="kUser" value="${esc(Settings.get('user', ''))}">
     <p class="hint">${create ? 'Communiquez ensuite le nom exact du cabinet et ce code aux personnes à ajouter.' : 'Demandez le nom exact du cabinet et son code à l\'administrateur.'}</p>
     <button class="btn block" id="kGo">${create ? 'Créer le cabinet' : 'Rejoindre'}</button>
     <button class="btn ghost block" style="margin-top:8px" id="kOut">Se déconnecter</button>`);
   document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => showClinicSetup(b.dataset.t));
+  $('#kPick') && ($('#kPick').onchange = () => { const v = $('#kPick').value; $('#kNameBox').hidden = v !== '__other'; if (v === '__other') $('#kName').focus(); else if (v) $('#kCode').focus(); });
   // Saisie du nom : cabinets proches (rejoindre) ou déjà existants (créer)
   let tmr = null;
   $('#kName').oninput = () => {
@@ -840,12 +874,15 @@ function showClinicSetup(tab = 'join') {
   };
   $('#kOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
   $('#kGo').onclick = () => safe(async () => {
-    const name = $('#kName').value.trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
+    const pick = $('#kPick') ? $('#kPick').value : '';
+    const name = (pick && pick !== '__other' ? pick : $('#kName').value).trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
     if (name.length < 3) return toast('Indiquez le nom du cabinet');
     if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
     if (create && code !== $('#kCode2').value.trim()) return toast('Les deux codes ne correspondent pas');
     if (user) Settings.set('user', user);
-    const { data, error } = await Store.sb.rpc(create ? 'create_clinic' : 'join_clinic', { p_name: name, p_code: code, p_display_name: user || null });
+    const args = { p_name: name, p_code: code, p_display_name: user || null };
+    if (create) args.p_listed = !!$('#kListed')?.checked;
+    const { data, error } = await Store.sb.rpc(create ? 'create_clinic' : 'join_clinic', args);
     if (error) throw error;
     if (data?.error) return toast(data.error, 4500);
     toast(create ? 'Cabinet créé' : 'Bienvenue dans ' + data.name);
@@ -865,6 +902,7 @@ async function dailyNotify() {
 
 /* ---------- Démarrage ---------- */
 (async function boot() {
+  if (/type=signup/.test(location.hash)) setTimeout(() => { history.replaceState(null, '', location.pathname); toast('Adresse e-mail confirmée'); }, 1500);
   $('#appVer').textContent = 'v' + APP_VERSION;
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
   await safe(() => Store.init());
