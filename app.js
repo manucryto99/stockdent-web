@@ -494,7 +494,7 @@ function renderSettings() {
     <button class="btn ghost block" id="sNotif">${'Notification' in window && Notification.permission === 'granted' ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
   </div>
   <div class="card"><b>Catalogue produits</b>
-    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés dans EUDAMED y sont mémorisés automatiquement. Importez une liste fournisseur (Excel ou CSV avec une colonne code-barres et une colonne désignation) pour que les produits soient reconnus dès le premier scan.</p>
+    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel ou CSV avec une colonne code-barres et une colonne désignation) pour que les produits soient reconnus dès le premier scan.</p>
     <label>Importer un fichier (.xlsx, .xls, .csv)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt">
     ${S.catalog.length ? '<button class="btn danger block" style="margin-top:10px" id="sCatClear">Vider le catalogue</button>' : ''}
   </div>
