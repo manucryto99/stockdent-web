@@ -1,5 +1,5 @@
 // StockDent — recherche du nom d'un dispositif médical à partir de son UDI-DI
-// Ordre : EUDAMED (site public), EUDAMED (API officielle datalake), GUDID (FDA)
+// Source : GUDID (FDA). EUDAMED retiré en v3 : adresse publique en 404 et API officielle sans réponse (test du 08/12/2026).
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const CORS = {
@@ -9,14 +9,19 @@ const CORS = {
 };
 type Hit = { name: string; manufacturer?: string; reference?: string; source: string; di: string };
 
-async function getJson(url: string, ms = 7000): Promise<any | null> {
+// Journal de diagnostic (statut HTTP de chaque source) pour la requête en cours
+let diag: string[] = [];
+async function getJson(url: string, ms = 5000): Promise<any | null> {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
+  const host = new URL(url).hostname.split(".").slice(-3).join(".");
   try {
     const r = await fetch(url, { signal: ctl.signal, headers: { Accept: "application/json", "User-Agent": "StockDent/1.0" } });
+    diag.push(host + ":" + r.status);
     if (!r.ok) return null;
     return await r.json();
-  } catch { return null; } finally { clearTimeout(t); }
+  } catch (e) { diag.push(host + ":" + ((e as Error)?.name === "AbortError" ? "timeout" : "erreur")); return null; }
+  finally { clearTimeout(t); }
 }
 
 // Texte d'un champ EUDAMED (chaîne, ou objet multilingue)
@@ -72,7 +77,12 @@ async function gudid(di: string): Promise<Hit | null> {
   const j = await getJson("https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=" + encodeURIComponent(di));
   const d = j?.gudid?.device;
   if (!d) return null;
-  const name = [d.brandName, d.versionModelNumber].filter(Boolean).join(" ").trim() || d.deviceDescription;
+  const brand = String(d.brandName ?? "").trim();
+  let desc = String(d.deviceDescription ?? "").trim();
+  // Description générique (ex. « Agent, tooth bonding resin ») : on la préfixe par la marque
+  if (brand && desc && !desc.toLowerCase().includes(brand.toLowerCase().replace(/[™®]/g, "").split(" ")[0])) desc = brand + " – " + desc;
+  const short = [brand, d.versionModelNumber].filter(Boolean).join(" ").trim();
+  const name = (desc && desc.length <= 90 ? desc : (desc ? desc.slice(0, 87).replace(/[ ,;-]+\S*$/, "") + "…" : "")) || short;
   if (!name) return null;
   return { name, manufacturer: d.companyName || undefined, reference: d.catalogNumber || undefined, source: "GUDID (FDA)", di };
 }
@@ -95,11 +105,15 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ found: false, error: "code manquant" }), { status: 400, headers: { ...CORS, "Content-Type": "application/json" } });
   }
   const vs = variants(code);
-  let hit: Hit | null = null;
-  for (const di of vs) { hit = await eudamedUi(di); if (hit) break; }
-  if (!hit) for (const di of vs) { hit = await eudamedLake(di); if (hit) break; }
-  if (!hit) for (const di of vs) { hit = await gudid(di); if (hit) break; }
-  return new Response(JSON.stringify(hit ? { found: true, ...hit } : { found: false }), {
+  const t0 = Date.now();
+  diag = [];
+  const tasks = vs.map((di) => gudid(di).catch(() => null));
+  const results = await Promise.all(tasks);
+  const hit: Hit | null = results.find((r) => r) ?? null;
+  console.log(JSON.stringify({ code, variants: vs, found: !!hit, source: hit?.source ?? null,
+    http: diag, ms: Date.now() - t0 }));
+  const debug = new URL(req.url).searchParams.get("debug") === "1";
+  return new Response(JSON.stringify(hit ? { found: true, ...hit, ...(debug ? { http: diag } : {}) } : { found: false, ...(debug ? { http: diag } : {}) }), {
     headers: { ...CORS, "Content-Type": "application/json" },
   });
 });

@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -280,7 +280,7 @@ function setLookup(c, info) {
   const h = $('#lookupHint'); if (h) h.textContent = lookupText(info);
 }
 function lookupText(L) {
-  if (!L || L.state === 'searching') return 'Recherche du nom dans EUDAMED…';
+  if (!L || L.state === 'searching') return 'Recherche du nom dans la base publique des dispositifs médicaux…';
   if (L.state === 'none') return 'Introuvable dans les bases publiques : saisissez le nom une fois.';
   return 'Trouvé (' + L.source + ')' + (L.manufacturer ? ' · ' + L.manufacturer : '') + (L.reference ? ' · réf. ' + L.reference : '');
 }
