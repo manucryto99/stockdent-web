@@ -8,14 +8,19 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>StockDent</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/logo.svg" type="image/svg+xml">
+<link rel="alternate icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <style>
 :root{--bg:#f4f7f7;--card:#fff;--ink:#0f1f1e;--mute:#5b6b6a;--line:#e2e9e8;--pri:#0f766e;--pri2:#ccecE8;--red:#c2410c;--redbg:#fde8dd;--amb:#a16207;--ambbg:#fdf3c7;--ok:#15803d;--okbg:#dcf3e3}
 @media (prefers-color-scheme:dark){:root{--bg:#0d1514;--card:#16201f;--ink:#e6efee;--mute:#93a5a3;--line:#24302f;--pri:#2dd4bf;--pri2:#123a36;--red:#fb923c;--redbg:#3a1f12;--amb:#facc15;--ambbg:#33290b;--ok:#4ade80;--okbg:#10301c}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-header{position:sticky;top:0;z-index:5;background:var(--bg);padding:calc(10px + env(safe-area-inset-top)) 16px 8px;display:flex;align-items:center;gap:10px}
+header{position:sticky;top:0;z-index:5;background:var(--bg)}
+.brand{display:flex;align-items:center;gap:7px;padding:calc(4px + env(safe-area-inset-top)) 14px 4px;background:linear-gradient(90deg,#0a4f4a,#0f766e 60%,#14a394);color:#fff;font-size:13px;font-weight:700;letter-spacing:.02em;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.brand img{width:20px;height:20px;border-radius:5px;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.brand .ver{margin-left:auto;font-weight:500;font-size:11px;opacity:.85;background:rgba(255,255,255,.16);padding:1px 7px;border-radius:99px}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 16px 8px}
 header h1{font-size:20px;margin:0;flex:1}
 .pill{font-size:12px;padding:3px 9px;border-radius:99px;background:var(--pri2);color:var(--pri);font-weight:600}
 main{padding:0 14px calc(90px + env(safe-area-inset-bottom))}
@@ -69,7 +74,7 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 </style>
 </head>
 <body>
-<header><h1 id="title">Scanner</h1><span class="pill" id="modePill">Local</span></header>
+<header><div class="brand"><img src="icons/logo.svg" alt=""><span>StockDent</span><span class="ver" id="appVer"></span></div><div class="bar"><h1 id="title">Scanner</h1><span class="pill" id="modePill">Local</span></div></header>
 <main id="view"></main>
 <nav id="nav">
   <button data-v="scan" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>Scanner</button>

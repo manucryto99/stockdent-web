@@ -1,5 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
+const APP_VERSION = '1.5';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
@@ -469,7 +470,7 @@ function renderSettings() {
     ${!cloud ? '<label>Restaurer une sauvegarde</label><input type="file" id="sImp" accept=".json">' : ''}
   </div>
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
-  <p class="hint" style="text-align:center">StockDent v1.4</p>`;
+  <p class="hint" style="text-align:center">StockDent v${APP_VERSION}</p>`;
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
   $('#cCodeGo') && ($('#cCodeGo').onclick = () => safe(async () => {
     const code = $('#cCode').value.trim(); if (!/^\d{6}$/.test(code)) return toast('Le code doit comporter 6 chiffres');
@@ -660,6 +661,7 @@ async function dailyNotify() {
 
 /* ---------- Démarrage ---------- */
 (async function boot() {
+  $('#appVer').textContent = 'v' + APP_VERSION;
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
   await safe(() => Store.init());
   await safe(() => Store.load());

@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <!-- Fond : dégradé sarcelle éclairé en haut à gauche -->
+    <radialGradient id="bg" cx="30%" cy="22%" r="95%">
+      <stop offset="0" stop-color="#2bb3a3"/>
+      <stop offset="0.55" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#0a4f4a"/>
+    </radialGradient>
+    <linearGradient id="bgEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Émail : volume par dégradé radial -->
+    <radialGradient id="enamel" cx="38%" cy="28%" r="80%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f1f6f8"/>
+      <stop offset="0.8" stop-color="#cfdde3"/>
+      <stop offset="1" stop-color="#a9bec7"/>
+    </radialGradient>
+    <linearGradient id="rootShade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.55" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#29505a" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#14a394"/>
+      <stop offset="1" stop-color="#0b5d57"/>
+    </linearGradient>
+    <filter id="drop" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#032f2b" flood-opacity="0.55"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="engrave" x="-5%" y="-5%" width="110%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="0.6" flood-color="#ffffff" flood-opacity="0.9"/>
+    </filter>
+    <path id="tooth" d="M256 116 C300 92 354 90 380 122 C406 154 402 212 388 254 C376 292 366 318 358 362
+      C350 406 341 434 318 436 C295 438 289 406 283 374 C277 344 270 324 256 324 C242 324 235 344 229 374
+      C223 406 217 438 194 436 C171 434 162 406 154 362 C146 318 136 292 124 254 C110 212 106 154 132 122
+      C158 90 212 92 256 116 Z"/>
+    <clipPath id="toothClip"><use href="#tooth"/></clipPath>
+  </defs>
+
+  <!-- Fond arrondi -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="6" y="6" width="500" height="500" rx="106" fill="none" stroke="url(#bgEdge)" stroke-width="6"/>
+
+  <!-- Ombre portée au sol -->
+  <ellipse cx="256" cy="452" rx="120" ry="16" fill="#032f2b" opacity="0.35" filter="url(#soft)"/>
+
+  <!-- Dent -->
+  <g filter="url(#drop)">
+    <use href="#tooth" fill="url(#enamel)"/>
+  </g>
+  <g clip-path="url(#toothClip)">
+    <use href="#tooth" fill="url(#rootShade)"/>
+    <!-- Sillon central entre les cuspides -->
+    <path d="M256 118 C250 140 250 160 256 176 C262 160 262 140 256 118 Z" fill="#9fb6bf" opacity="0.45" filter="url(#soft)"/>
+    <!-- Ombre du bord droit -->
+    <path d="M372 120 C410 170 396 250 370 300 L420 300 L420 100 Z" fill="#6f8f9a" opacity="0.35" filter="url(#soft)"/>
+    <!-- Reflets -->
+    <ellipse cx="196" cy="150" rx="38" ry="22" transform="rotate(-28 196 150)" fill="#ffffff" opacity="0.95" filter="url(#soft)"/>
+    <ellipse cx="318" cy="134" rx="20" ry="10" transform="rotate(18 318 134)" fill="#ffffff" opacity="0.8" filter="url(#soft)"/>
+    <path d="M150 210 C150 260 166 300 176 340" stroke="#ffffff" stroke-width="7" stroke-linecap="round" fill="none" opacity="0.55" filter="url(#soft)"/>
+  </g>
+
+  <!-- Code-barres gravé dans la couronne -->
+  <g filter="url(#engrave)">
+    <rect x="190" y="186" width="132" height="84" rx="12" fill="#e8f1f3" opacity="0.75"/>
+    <g fill="url(#bar)">
+      <rect x="202" y="198" width="8"  height="60" rx="2"/>
+      <rect x="215" y="198" width="4"  height="60" rx="1.5"/>
+      <rect x="224" y="198" width="10" height="60" rx="2"/>
+      <rect x="239" y="198" width="4"  height="60" rx="1.5"/>
+      <rect x="248" y="198" width="6"  height="60" rx="2"/>
+      <rect x="259" y="198" width="10" height="60" rx="2"/>
+      <rect x="274" y="198" width="4"  height="60" rx="1.5"/>
+      <rect x="283" y="198" width="8"  height="60" rx="2"/>
+      <rect x="296" y="198" width="4"  height="60" rx="1.5"/>
+      <rect x="304" y="198" width="6"  height="60" rx="2"/>
+    </g>
+  </g>
+  <!-- Faisceau de lecture -->
+  <rect x="176" y="225" width="160" height="5" rx="2.5" fill="#ff5a4e" opacity="0.9"/>
+  <rect x="176" y="222" width="160" height="11" rx="5.5" fill="#ff5a4e" opacity="0.25" filter="url(#soft)"/>
+</svg>
