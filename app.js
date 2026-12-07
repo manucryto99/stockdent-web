@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.8.1';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -740,7 +740,7 @@ function showSignupCode(email, notConfirmed = false) {
 /* ---------- Mot de passe oublié ---------- */
 function showForgot(email = '') {
   openSheet(`<h3>Mot de passe oublié</h3>
-    <p class="hint">Saisissez votre e-mail : vous recevrez un lien pour choisir un nouveau mot de passe.</p>
+    <p class="hint">Saisissez votre e-mail : vous recevrez un code (et un lien) pour choisir un nouveau mot de passe.</p>
     <label>E-mail</label><input id="fEmail" type="email" value="${esc(email)}" autocomplete="username">
     <button class="btn block" style="margin-top:14px" id="fSend">Recevoir le code</button>
     <button class="btn ghost block" style="margin-top:8px" id="fHave">J'ai reçu un code</button>
@@ -753,18 +753,12 @@ function showForgot(email = '') {
     const { error } = await Store.sb.auth.resetPasswordForEmail(e, { redirectTo: location.origin + location.pathname });
     $('#fSend').disabled = false;
     if (error) throw new Error(/rate|seconds/i.test(error.message) ? 'Trop de demandes : patientez quelques minutes avant de redemander un code' : error.message);
-    openSheet(`<h3>E-mail envoyé</h3>
-      <p>Un e-mail <b>« Reset your password »</b> a été envoyé à <b>${esc(e)}</b>.</p>
-      <p class="hint">Ouvrez-le <b>sur ce téléphone</b> et touchez le lien « Reset Password » : StockDent s'ouvre et vous demande votre nouveau mot de passe. Pensez à regarder dans les spams. Le lien est valable environ une heure.</p>
-      <button class="btn block" id="fOk">Compris</button>
-      <button class="btn ghost block" style="margin-top:8px" id="fCode">L'e-mail contient un code</button>`);
-    $('#fOk').onclick = () => showLogin('in');
-    $('#fCode').onclick = () => showResetCode(e);
+    toast('E-mail envoyé (pensez aux spams)', 4000); showResetCode(e);
   });
 }
 function showResetCode(email) {
   openSheet(`<h3>Nouveau mot de passe</h3>
-    <p class="hint">Code envoyé à <b>${esc(email)}</b>. Il est valable environ une heure.</p>
+    <p class="hint">Code envoyé à <b>${esc(email)}</b> (valable environ une heure). Vous pouvez aussi toucher le lien de l'e-mail.</p>
     <label>Code reçu par e-mail</label><input id="rCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
     <label>Nouveau mot de passe (6 caractères minimum)</label><input id="rPass" type="password" autocomplete="new-password">
     <label>Confirmez le mot de passe</label><input id="rPass2" type="password" autocomplete="new-password">
