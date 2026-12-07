@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -642,6 +642,23 @@ async function showAdmin() {
   };
 }
 
+/* ---------- Fautes de frappe courantes dans les adresses e-mail ---------- */
+const MAIL_DOMAINS = ['gmail.com', 'hotmail.fr', 'hotmail.com', 'outlook.fr', 'outlook.com', 'live.fr', 'yahoo.fr', 'yahoo.com', 'orange.fr', 'wanadoo.fr', 'free.fr', 'sfr.fr', 'laposte.net', 'icloud.com', 'me.com', 'bbox.fr', 'neuf.fr', 'aol.com', 'protonmail.com', 'gmx.fr'];
+function lev(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+function emailSuggestion(email) {
+  const m = /^([^@\s]+)@([^@\s]+\.[a-z]{2,})$/i.exec(email || ''); if (!m) return null;
+  const dom = m[2].toLowerCase(); if (MAIL_DOMAINS.includes(dom)) return null;
+  let best = null, bd = 3;
+  for (const d of MAIL_DOMAINS) { const x = lev(dom, d); if (x < bd) { bd = x; best = d; } }
+  return best && bd <= 2 ? m[1] + '@' + best : null;
+}
+
 /* ---------- Équipe du cabinet ---------- */
 async function showTeam() {
   const { data: team, error } = await Store.sb.rpc('clinic_team'); if (error) throw error;
@@ -752,7 +769,9 @@ function showLogin(mode = 'in') {
   const isNew = mode === 'new';
   openSheet(`<h3>${isNew ? 'Créer un compte' : 'Connexion'}</h3>
     <p class="hint">${isNew ? 'Chaque personne du cabinet a son propre compte. Vous rejoindrez ensuite votre cabinet (ou le créerez).' : 'Connectez-vous avec votre compte StockDent.'}</p>
-    <label>E-mail</label><input id="lEmail" type="email" autocomplete="username">
+    <label>E-mail</label><input id="lEmail" type="email" autocomplete="username" autocapitalize="off">
+    <div class="hint" id="lHint"></div>
+    ${isNew ? '<label>Confirmez l\'e-mail</label><input id="lEmail2" type="email" autocomplete="off" autocapitalize="off">' : ''}
     <label>Mot de passe${isNew ? ' (6 caractères minimum)' : ''}</label><input id="lPass" type="password" autocomplete="${isNew ? 'new-password' : 'current-password'}">
     <button class="btn block" style="margin-top:14px" id="lGo">${isNew ? 'Créer mon compte' : 'Se connecter'}</button>
     <button class="btn ghost block" style="margin-top:8px" id="lSwitch">${isNew ? 'J\'ai déjà un compte' : 'Créer un compte'}</button>
@@ -761,8 +780,15 @@ function showLogin(mode = 'in') {
   $('#lForgot') && ($('#lForgot').onclick = () => showForgot($('#lEmail').value.trim()));
   const creds = () => ({ email: $('#lEmail').value.trim(), password: $('#lPass').value });
   $('#lSwitch').onclick = () => showLogin(isNew ? 'in' : 'new');
+  $('#lEmail').oninput = () => { const sug = emailSuggestion($('#lEmail').value.trim()); $('#lHint').innerHTML = sug ? `Vouliez-vous dire <a href="#" id="lSug">${esc(sug)}</a> ?` : ''; const a = $('#lSug'); if (a) a.onclick = ev => { ev.preventDefault(); $('#lEmail').value = sug; $('#lHint').textContent = ''; }; };
   $('#lGo').onclick = () => safe(async () => {
     const c = creds(); if (!c.email || !c.password) return toast('E-mail et mot de passe obligatoires');
+    if (isNew) {
+      if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(c.email)) return toast('Adresse e-mail invalide');
+      if (c.email.toLowerCase() !== $('#lEmail2').value.trim().toLowerCase()) return toast('Les deux adresses e-mail ne correspondent pas');
+      const sug = emailSuggestion(c.email);
+      if (sug && !confirm('Vouliez-vous dire ' + sug + ' ?\n\nOK = garder « ' + c.email + ' »\nAnnuler = corriger')) { $('#lEmail').value = sug; $('#lEmail2').value = ''; return toast('Adresse corrigée : confirmez-la'); }
+    }
     if (isNew) {
       const { data, error } = await Store.sb.auth.signUp(c); if (error) throw error;
       if (!data.session) return toast('Compte créé : confirmez l\'e-mail reçu, puis connectez-vous', 6000);
@@ -781,7 +807,8 @@ function showClinicSetup(tab = 'join') {
   openSheet(`<h3>Votre cabinet dentaire</h3>
     <p class="hint">Connecté : ${esc(Store.session?.user?.email || '')}. Chaque compte est rattaché à un seul cabinet et ne voit que son stock.</p>
     <div class="seg" style="margin:10px 0"><button class="in ${!create ? 'on' : ''}" data-t="join">Rejoindre un cabinet</button><button class="in ${create ? 'on' : ''}" data-t="create">Créer un cabinet</button></div>
-    <label>Nom du cabinet</label><input id="kName" placeholder="ex. Cabinet dentaire des Lilas" autocomplete="organization">
+    <label>Nom du cabinet</label><input id="kName" placeholder="ex. Cabinet dentaire des Lilas" autocomplete="off">
+    <div id="kSug" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
     <label>${create ? 'Choisissez un code à 6 chiffres' : 'Code du cabinet (6 chiffres)'}</label><input id="kCode" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
     ${create ? '<label>Confirmez le code</label><input id="kCode2" type="password" inputmode="numeric" maxlength="6" autocomplete="off">' : ''}
     <label>Votre prénom (affiché dans l'historique)</label><input id="kUser" value="${esc(Settings.get('user', ''))}">
@@ -789,6 +816,20 @@ function showClinicSetup(tab = 'join') {
     <button class="btn block" id="kGo">${create ? 'Créer le cabinet' : 'Rejoindre'}</button>
     <button class="btn ghost block" style="margin-top:8px" id="kOut">Se déconnecter</button>`);
   document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => showClinicSetup(b.dataset.t));
+  // Saisie du nom : cabinets proches (rejoindre) ou déjà existants (créer)
+  let tmr = null;
+  $('#kName').oninput = () => {
+    clearTimeout(tmr);
+    tmr = setTimeout(() => safe(async () => {
+      const q = $('#kName').value.trim(), box = $('#kSug'); if (!box) return;
+      if (q.length < 3) { box.innerHTML = ''; return; }
+      const { data } = await Store.sb.rpc('search_clinics', { p_query: q });
+      const list = (data || []).filter(n => n.toLowerCase() !== q.toLowerCase());
+      if (create) { box.innerHTML = (data || []).some(n => n.toLowerCase() === q.toLowerCase()) ? '<span class="hint" style="color:var(--red)">Ce cabinet existe déjà : choisissez « Rejoindre ».</span>' : (list.length ? '<span class="hint">Cabinets proches déjà inscrits : ' + list.map(esc).join(', ') + '. Votre cabinet y est peut-être déjà.</span>' : ''); return; }
+      box.innerHTML = list.length ? '<span class="hint" style="width:100%">Vouliez-vous dire :</span>' + list.map(n => `<button class="pill" style="border:0" data-n="${esc(n)}">${esc(n)}</button>`).join('') : '';
+      box.querySelectorAll('button').forEach(b => b.onclick = () => { $('#kName').value = b.dataset.n; box.innerHTML = ''; $('#kCode').focus(); });
+    }), 350);
+  };
   $('#kOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
   $('#kGo').onclick = () => safe(async () => {
     const name = $('#kName').value.trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
