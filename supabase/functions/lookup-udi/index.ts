@@ -1,5 +1,6 @@
 // StockDent — recherche du nom d'un dispositif médical à partir de son UDI-DI
-// Source : GUDID (FDA). EUDAMED retiré en v3 : adresse publique en 404 et API officielle sans réponse (test du 08/12/2026).
+// Sources interrogées en parallèle : EUDAMED (API publique officielle, prioritaire) puis GUDID (FDA).
+// Au 08/12/2026, /udi d'EUDAMED répond 404 (panne côté Commission) : GUDID prend le relais automatiquement.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const CORS = {
@@ -46,21 +47,9 @@ function findKey(o: any, re: RegExp, depth = 0): any {
 }
 const normDi = (s: string) => String(s ?? "").replace(/^\++/, "").trim().toUpperCase();
 
-async function eudamedUi(di: string): Promise<Hit | null> {
-  const u = "https://ec.europa.eu/tools/eudamed/api/devices/udiDiData?page=0&pageSize=10&size=10" +
-    "&iso2Code=fr&languageIso2Code=fr&primaryDi=" + encodeURIComponent(di);
-  const j = await getJson(u);
-  const list: any[] = j?.content ?? [];
-  const d = list.find((x) => normDi(x.primaryDi) === normDi(di)) ?? null;
-  if (!d) return null;
-  const name = txt(d.tradeName) || txt(d.deviceName) || txt(d.description);
-  if (!name) return null;
-  return { name, manufacturer: txt(d.manufacturerName) || undefined, reference: txt(d.reference) || undefined, source: "EUDAMED", di };
-}
-
 async function eudamedLake(di: string): Promise<Hit | null> {
   const u = "https://api.datalake.sante.service.ec.europa.eu/eudamed/udi?format=json&api-version=v1.0&PRIMARY_DI=" + encodeURIComponent(di);
-  const j = await getJson(u);
+  const j = await getJson(u, 4000);
   if (!j) return null;
   const rows: any[] = Array.isArray(j) ? j : (j.value ?? j.data ?? j.items ?? j.results ?? [j]);
   for (const r of rows) {
@@ -107,8 +96,10 @@ Deno.serve(async (req) => {
   const vs = variants(code);
   const t0 = Date.now();
   diag = [];
-  const tasks = vs.map((di) => gudid(di).catch(() => null));
-  const results = await Promise.all(tasks);
+  const results = await Promise.all([
+    ...vs.map((di) => eudamedLake(di).catch(() => null)),
+    ...vs.map((di) => gudid(di).catch(() => null)),
+  ]);
   const hit: Hit | null = results.find((r) => r) ?? null;
   console.log(JSON.stringify({ code, variants: vs, found: !!hit, source: hit?.source ?? null,
     http: diag, ms: Date.now() - t0 }));
