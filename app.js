@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.6.1';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -33,10 +33,11 @@ const Store = {
   async init() {
     const cfg = sbConfig();
     if (cfg && window.supabase) {
-      this.sb = window.supabase.createClient(cfg.url, cfg.key);
+      this.sb = window.supabase.createClient(cfg.url, cfg.key, { auth: { flowType: 'implicit', detectSessionInUrl: true, persistSession: true } });
+      this.recovery = /type=recovery/.test(location.hash);       // arrivée par le lien « Reset Password »
+      this.sb.auth.onAuthStateChange((e, s) => { this.session = s; if (e === 'PASSWORD_RECOVERY') this.recovery = true; });
       const { data } = await this.sb.auth.getSession();
       this.session = data.session;
-      this.sb.auth.onAuthStateChange((e, s) => { this.session = s; if (e === 'PASSWORD_RECOVERY') setTimeout(() => showNewPassword(), 300); });
     }
   },
   async load() {
@@ -164,7 +165,7 @@ let view = 'scan', scanMode = Settings.get('scanMode', 'in');
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms); }
 function openSheet(html) { $('#sheet').innerHTML = html; $('#sheetBg').classList.add('open'); }
 function closeSheet() { $('#sheetBg').classList.remove('open'); $('#sheet').innerHTML = ''; }
-const sheetLocked = () => Store.isCloud() && (!Store.session || !Store.clinic || Store.clinic.access === 'expired');
+const sheetLocked = () => Store.isCloud() && (Store.recovery || !Store.session || !Store.clinic || Store.clinic.access === 'expired');
 $('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg' && !sheetLocked()) { closeSheet(); if (view === 'scan') resumeScan(); } });
 async function safe(fn) { try { return await fn(); } catch (e) { console.error(e); toast('Erreur : ' + (e.message || e), 4000); } }
 
@@ -686,10 +687,10 @@ function showDeleteAccount() {
 /* ---------- Mot de passe oublié ---------- */
 function showForgot(email = '') {
   openSheet(`<h3>Mot de passe oublié</h3>
-    <p class="hint">Saisissez votre e-mail : vous recevrez un code à 6 chiffres (et un lien) pour choisir un nouveau mot de passe.</p>
+    <p class="hint">Saisissez votre e-mail : vous recevrez un lien pour choisir un nouveau mot de passe.</p>
     <label>E-mail</label><input id="fEmail" type="email" value="${esc(email)}" autocomplete="username">
     <button class="btn block" style="margin-top:14px" id="fSend">Recevoir le code</button>
-    <button class="btn ghost block" style="margin-top:8px" id="fHave">J'ai déjà un code</button>
+    <button class="btn ghost block" style="margin-top:8px" id="fHave">J'ai reçu un code</button>
     <button class="btn ghost block" style="margin-top:8px" id="fBack">Retour à la connexion</button>`);
   $('#fBack').onclick = () => showLogin('in');
   $('#fHave').onclick = () => { const e = $('#fEmail').value.trim(); if (!e) return toast('Indiquez votre e-mail'); showResetCode(e); };
@@ -699,7 +700,13 @@ function showForgot(email = '') {
     const { error } = await Store.sb.auth.resetPasswordForEmail(e, { redirectTo: location.origin + location.pathname });
     $('#fSend').disabled = false;
     if (error) throw new Error(/rate|seconds/i.test(error.message) ? 'Trop de demandes : patientez quelques minutes avant de redemander un code' : error.message);
-    toast('E-mail envoyé (pensez aux spams)', 4000); showResetCode(e);
+    openSheet(`<h3>E-mail envoyé</h3>
+      <p>Un e-mail <b>« Reset your password »</b> a été envoyé à <b>${esc(e)}</b>.</p>
+      <p class="hint">Ouvrez-le <b>sur ce téléphone</b> et touchez le lien « Reset Password » : StockDent s'ouvre et vous demande votre nouveau mot de passe. Pensez à regarder dans les spams. Le lien est valable environ une heure.</p>
+      <button class="btn block" id="fOk">Compris</button>
+      <button class="btn ghost block" style="margin-top:8px" id="fCode">L'e-mail contient un code</button>`);
+    $('#fOk').onclick = () => showLogin('in');
+    $('#fCode').onclick = () => showResetCode(e);
   });
 }
 function showResetCode(email) {
@@ -729,7 +736,7 @@ function showNewPassword() {
   $('#nGo').onclick = () => safe(async () => {
     const p = $('#nPass').value; if (p.length < 6) return toast('Mot de passe trop court'); if (p !== $('#nPass2').value) return toast('Les mots de passe ne correspondent pas');
     const { error } = await Store.sb.auth.updateUser({ password: p }); if (error) throw error;
-    toast('Mot de passe modifié'); history.replaceState(null, '', location.pathname); await enterCloud();
+    Store.recovery = false; toast('Mot de passe modifié'); history.replaceState(null, '', location.pathname); await enterCloud();
   });
 }
 
@@ -814,7 +821,8 @@ async function dailyNotify() {
   await safe(() => Store.init());
   await safe(() => Store.load());
   render();
-  if (Store.isCloud() && !Store.session) showLogin();
+  if (Store.isCloud() && Store.session && Store.recovery) showNewPassword();
+  else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
   else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
   else dailyNotify();
