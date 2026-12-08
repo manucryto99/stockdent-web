@@ -95,7 +95,7 @@
     'Colonne désignation': 'Description column', 'Colonne catégorie (facultatif)': 'Category column (optional)', '— aucune —': '— none —',
     'Importer': 'Import', 'Import en cours…': 'Importing…', 'Fichier vide ou illisible': 'Empty or unreadable file',
     // Administration
-    'Administration': 'Administration', 'comptes': 'accounts', 'rattachés à un cabinet': 'linked to a practice', 'cabinets': 'practices',
+    'Administration': 'Administration', 'Cabinets': 'Practices', 'Comptes': 'Accounts', 'comptes': 'accounts', 'rattachés à un cabinet': 'linked to a practice', 'cabinets': 'practices',
     'comptes sur 7 j': 'accounts in 7 days', 'comptes sur 30 j': 'accounts in 30 days', 'cabinets actifs 30 j': 'active practices 30 d',
     'cabinets payants': 'paying practices', 'cabinets en essai': 'practices on trial', 'offerts / expirés': 'free / expired',
     "Modifier l'accès…": 'Change access…', '+1 mois payé': '+1 paid month', '+1 an payé': '+1 paid year', 'Essai +14 jours': 'Trial +14 days',
@@ -172,7 +172,7 @@
   const t = s => tr(s);
   const P = [
     [/^Tout \((\d+)\)$/, (m, n) => `All (${n})`],
-    [/^(.+) \((\d+)\)$/, (m, a, n) => D[a] ? `${D[a]} (${n})` : null],
+    [/^(.+) \((\d+)\)$/, (m, a, n) => { const x = tr(a); return x !== a ? `${x} (${n})` : null; }],
     [/^Essai gratuit : (\d+) jours? restants? \(jusqu'au (.+)\)$/, (m, n, d) => `Free trial: ${n} day${n > 1 ? 's' : ''} left (until ${d})`],
     [/^Essai gratuit jusqu'au (.+)$/, (m, d) => `Free trial until ${d}`],
     [/^Abonnement actif jusqu'au (.+)$/, (m, d) => `Active subscription until ${d}`],
