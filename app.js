@@ -1,13 +1,13 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
 const todayISO = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
-const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
+const fmtDate = d => d ? new Date(d + 'T00:00:00').toLocaleDateString(LOC(), { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
 const daysUntil = d => Math.round((new Date(d + 'T00:00:00') - new Date(todayISO() + 'T00:00:00')) / 86400000);
 
 /* ---------- Réglages (propres à l'appareil) ---------- */
@@ -180,12 +180,12 @@ function updateBadge() {
   if (c && c.access === 'trial') {
     const d = Math.max(0, Math.ceil((new Date(c.trial_ends_at) - new Date()) / 86400000));
     note.className = 'plannote' + (d <= 3 ? ' soon' : '');
-    note.textContent = `Essai gratuit : ${d} jour${d > 1 ? 's' : ''} restant${d > 1 ? 's' : ''} (jusqu'au ${new Date(c.trial_ends_at).toLocaleDateString('fr-FR')})`;
+    note.textContent = `Essai gratuit : ${d} jour${d > 1 ? 's' : ''} restant${d > 1 ? 's' : ''} (jusqu'au ${new Date(c.trial_ends_at).toLocaleDateString(LOC())})`;
     note.hidden = false;
   } else note.hidden = true;
 }
-const accessLabel = c => ({ free: 'Offert', active: 'Abonnement actif' + (c.paid_until ? ' jusqu\'au ' + new Date(c.paid_until).toLocaleDateString('fr-FR') : ''),
-  trial: 'Essai gratuit jusqu\'au ' + new Date(c.trial_ends_at).toLocaleDateString('fr-FR'), expired: 'Essai terminé' })[c.access] || '';
+const accessLabel = c => ({ free: 'Offert', active: 'Abonnement actif' + (c.paid_until ? ' jusqu\'au ' + new Date(c.paid_until).toLocaleDateString(LOC()) : ''),
+  trial: 'Essai gratuit jusqu\'au ' + new Date(c.trial_ends_at).toLocaleDateString(LOC()), expired: 'Essai terminé' })[c.access] || '';
 function showExpired() {
   const admin = Store.clinic.role === 'admin';
   openSheet(`<h3>Période d'essai terminée</h3>
@@ -440,7 +440,8 @@ function renderAlerts() {
   $('#shop') && ($('#shop').onclick = async () => {
     const txt = 'À commander :\n' + a.low.map(x => `- ${x.p.name} (reste ${x.tot})`).join('\n') +
       (a.expired.length ? '\n\nÀ remplacer (périmés) :\n' + a.expired.map(x => `- ${x.p.name}, lot ${x.l.lot || '—'} (${x.l.qty})`).join('\n') : '');
-    try { await navigator.clipboard.writeText(txt); toast('Liste copiée'); } catch { prompt('Copiez la liste :', txt); }
+    const txtL = txt.split('\n').map(tr).join('\n');
+    try { await navigator.clipboard.writeText(txtL); toast('Liste copiée'); } catch { prompt('Copiez la liste :', txtL); }
   });
 }
 
@@ -450,7 +451,7 @@ function renderHistory() {
   $('#view').innerHTML = m.length ? `<div class="card list" style="padding:2px 12px">${m.map(x => {
     const d = new Date(x.at);
     return `<div class="item"><span class="tag ${x.type === 'in' ? 'ok' : 'red'}">${x.type === 'in' ? '+' : '−'}${x.qty}</span><div class="grow"><div class="t">${esc(x.product_name)}</div>
-      <div class="s">${d.toLocaleDateString('fr-FR')} ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}${x.user_name ? ' · ' + esc(x.user_name) : ''}${x.lot ? ' · lot ' + esc(x.lot) : ''}</div></div></div>`;
+      <div class="s">${d.toLocaleDateString(LOC())} ${d.toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' })}${x.user_name ? ' · ' + esc(x.user_name) : ''}${x.lot ? ' · lot ' + esc(x.lot) : ''}</div></div></div>`;
   }).join('')}</div>` : '<div class="empty">Aucun mouvement pour l\'instant.</div>';
 }
 
@@ -460,6 +461,7 @@ function renderSettings() {
   const cloud = Store.isCloud();
   $('#view').innerHTML = `
   <div class="card"><b>Utilisateur</b>
+    <label>Langue / Language</label><select id="sLang"><option value="fr" ${LANG === 'fr' ? 'selected' : ''}>Français</option><option value="en" ${LANG === 'en' ? 'selected' : ''}>English</option></select>
     <label>Votre prénom (affiché dans l'historique)</label><input id="sUser" value="${esc(Settings.get('user', ''))}">
     <label>Alerter combien de jours avant la péremption</label><input id="sDays" type="number" min="0" value="${warnDays()}">
     <label><input type="checkbox" id="sAuto" style="width:auto" ${Settings.get('autoCam', true) ? 'checked' : ''}> Rallumer la caméra automatiquement</label>
@@ -507,6 +509,7 @@ function renderSettings() {
   </div>
   <div class="card"><b>Tester un code</b><label>Collez un code pour voir comment il est décodé</label><input id="sTest"><pre class="code" id="sTestOut"></pre></div>
   <p class="hint" style="text-align:center">StockDent v${APP_VERSION}</p>`;
+  $('#sLang').onchange = e => setLang(e.target.value);
   $('#sUser').onchange = e => { const v = e.target.value.trim(); Settings.set('user', v); if (Store.clinic) safe(() => Store.sb.rpc('set_display_name', { p_name: v })); };
   $('#cListed') && ($('#cListed').onchange = () => safe(async () => {
     const v = $('#cListed').checked;
@@ -581,7 +584,7 @@ async function watchSources() {
   try {
     if ('Notification' in window && Notification.permission === 'granted') {
       const reg = await navigator.serviceWorker?.ready;
-      if (reg) reg.showNotification('StockDent — bases produits', { body: msg, icon: 'icons/icon-192.png', tag: 'sources' });
+      if (reg) reg.showNotification(tr('StockDent — bases produits'), { body: tr(msg), icon: 'icons/icon-192.png', tag: 'sources' });
     }
   } catch { }
 }
@@ -593,7 +596,7 @@ async function checkSources(force) {
     b.innerHTML = st.sources.map(x => {
       const etat = x.ok ? ['ok', 'Disponible', ''] : x.http === 404 ? ['red', 'En panne', 'recherche de produits indisponible'] : typeof x.http === 'number' ? ['red', 'En panne', 'erreur ' + x.http] : ['red', 'Hors ligne', String(x.http)];
       return `<div class="item"><span class="dot ${etat[0] === 'ok' ? '' : 'red'}"></span><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${role[x.name] || ''} · ${etat[2] ? esc(etat[2]) : x.ms + ' ms'}</div></div><span class="tag ${etat[0]}">${etat[1]}</span></div>`;
-    }).join('') + `<div class="hint" style="padding-top:6px">Vérifié à ${new Date(st.checked_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}${st.sources.some(x => x.ok) ? '' : ' · aucune base disponible : saisissez le nom à la main'}</div>`;
+    }).join('') + `<div class="hint" style="padding-top:6px">Vérifié à ${new Date(st.checked_at).toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' })}${st.sources.some(x => x.ok) ? '' : ' · aucune base disponible : saisissez le nom à la main'}</div>`;
   };
   if (!force && srcCache && Date.now() - srcCache.t < 5 * 60000) return show(srcCache.st);
   box.innerHTML = '<div class="hint" style="padding:8px 0">Vérification en cours…</div>';
@@ -664,7 +667,7 @@ async function importCatalog(file) {
 }
 
 function exportStockCsv() {
-    const rows = [['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte']];
+    const rows = [(LANG === 'en' ? ['Product', 'Category', 'Code', 'Lot', 'Expiry', 'Quantity', 'Alert threshold'] : ['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte'])];
     for (const p of S.products) { const ls = lotsOf(p.id); if (!ls.length) rows.push([p.name, p.category || '', p.code || '', '', '', 0, p.min_qty ?? 1]); for (const l of ls) rows.push([p.name, p.category || '', p.code || '', l.lot || '', l.expiry || '', l.qty, p.min_qty ?? 1]); }
     download('stock-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
 }
@@ -675,13 +678,13 @@ async function showAdmin() {
   const { data: d, error } = await Store.sb.rpc('admin_stats');
   if (error) throw error;
   if (d?.error) { closeSheet(); return toast(d.error); }
-  const price = 5, fmt = v => v ? new Date(v).toLocaleDateString('fr-FR') : '—';
+  const price = 5, fmt = v => v ? new Date(v).toLocaleDateString(LOC()) : '—';
   const tile = (n, l) => `<div class="card" style="flex:1;margin:4px;padding:10px;text-align:center"><div style="font-size:24px;font-weight:700">${n}</div><div class="hint">${l}</div></div>`;
-  openSheet(`<h3>Administration StockDent</h3><p class="hint">Mis à jour le ${new Date().toLocaleString('fr-FR')}</p>
+  openSheet(`<h3>Administration StockDent</h3><p class="hint">Mis à jour le ${new Date().toLocaleString(LOC())}</p>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
-    <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString('fr-FR')} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString('fr-FR')} € (hors commission Google)</div></div>
+    <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
     <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item" style="flex-wrap:wrap" data-c="${c.id}"><div class="grow"><div class="t">${esc(c.name)}</div>
       <div class="s"><span class="tag ${c.access === 'expired' ? 'red' : c.access === 'trial' ? 'amb' : 'ok'}">${esc(accessLabel(c))}</span> créé le ${fmt(c.created_at)} · ${c.products} produit(s) · ${c.moves_30d} mouvement(s) sur 30 j · dernière activité ${fmt(c.last_activity)}</div></div><div class="qty">${c.members}</div>
@@ -700,7 +703,7 @@ async function showAdmin() {
     toast('Accès mis à jour'); showAdmin();
   }));
   $('#aCsv').onclick = () => {
-    const rows = [['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle']].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
+    const rows = [(LANG === 'en' ? ['Account', 'Created', 'Last sign-in', 'Practice', 'Role'] : ['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle'])].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
     download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
   };
 }
@@ -756,7 +759,7 @@ function showDeleteAccount() {
   $('#dCsv') && ($('#dCsv').onclick = exportStockCsv);
   $('#dNo').onclick = closeSheet;
   $('#dGo').onclick = () => safe(async () => {
-    if ($('#dConf').value.trim().toUpperCase() !== 'SUPPRIMER') return toast('Tapez SUPPRIMER pour confirmer');
+    if (!['SUPPRIMER', 'DELETE'].includes($('#dConf').value.trim().toUpperCase())) return toast('Tapez SUPPRIMER pour confirmer');
     const { data, error } = await Store.sb.rpc('delete_my_account'); if (error) throw error;
     if (data?.error) return toast(data.error, 5000);
     await Store.sb.auth.signOut().catch(() => { });
@@ -939,12 +942,14 @@ async function dailyNotify() {
   if (Settings.get('lastNotif') === todayISO()) return;
   const a = computeAlerts(); if (!a.count) return;
   Settings.set('lastNotif', todayISO());
-  const body = [a.expired.length && `${a.expired.length} lot(s) périmé(s)`, a.soon.length && `${a.soon.length} bientôt périmé(s)`, a.low.length && `${a.low.length} produit(s) en stock bas`].filter(Boolean).join(' · ');
-  try { const reg = await navigator.serviceWorker?.ready; if (reg) reg.showNotification('StockDent — alertes', { body, icon: 'icons/icon-192.png', tag: 'daily' }); else new Notification('StockDent — alertes', { body }); } catch { }
+  const body = tr([a.expired.length && `${a.expired.length} lot(s) périmé(s)`, a.soon.length && `${a.soon.length} bientôt périmé(s)`, a.low.length && `${a.low.length} produit(s) en stock bas`].filter(Boolean).join(' · '));
+  try { const reg = await navigator.serviceWorker?.ready; if (reg) reg.showNotification(tr('StockDent — alertes'), { body, icon: 'icons/icon-192.png', tag: 'daily' }); else new Notification('StockDent — alertes', { body }); } catch { }
 }
 
 /* ---------- Démarrage ---------- */
+function setLang(l) { Settings.set('lang', l); location.reload(); }
 (async function boot() {
+  const lb = $('#langBtn'); if (lb) { lb.textContent = LANG === 'en' ? 'FR' : 'EN'; lb.title = LANG === 'en' ? 'Passer en français' : 'Switch to English'; lb.onclick = () => setLang(LANG === 'en' ? 'fr' : 'en'); }
   if (/type=signup/.test(location.hash)) setTimeout(() => { history.replaceState(null, '', location.pathname); toast('Adresse e-mail confirmée'); }, 1500);
   $('#appVer').textContent = 'v' + APP_VERSION;
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
