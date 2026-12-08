@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.1';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -499,8 +499,8 @@ function renderSettings() {
     <p class="hint" style="margin:4px 0 0">Bases publiques interrogées pour trouver le nom d'un produit scanné.</p>
     <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
   <div class="card"><b>Catalogue produits</b>
-    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel ou CSV avec une colonne code-barres et une colonne désignation) pour que les produits soient reconnus dès le premier scan.</p>
-    <label>Importer un fichier (.xlsx, .xls, .csv)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt">
+    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
+    <label>Importer un fichier (.xlsx, .xls, .csv, .pdf)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt,.pdf,application/pdf">
     ${S.catalog.length ? '<button class="btn danger block" style="margin-top:10px" id="sCatClear">Vider le catalogue</button>' : ''}
   </div>
   <div class="card"><b>Données</b>
@@ -608,7 +608,57 @@ async function checkSources(force) {
 
 /* ---------- Import de catalogue (Excel / CSV) ---------- */
 function loadScript(src) { return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => ko(new Error('Chargement impossible : ' + src)); document.head.appendChild(s); }); }
+// ---------- Lecture d'un catalogue fournisseur en PDF ----------
+const gtinOk = d => { const n = d.split('').map(Number), c = n.pop(); let s = 0; n.reverse().forEach((x, i) => { s += x * (i % 2 === 0 ? 3 : 1); }); return (10 - s % 10) % 10 === c; };
+function findCode(txt) {
+  const h = txt.match(/\+[A-Z]\d{3}[A-Z0-9]{2,}/); if (h) return h[0];
+  const g = txt.match(/\(01\)\s?(\d{14})/); if (g && gtinOk(g[1])) return g[1];
+  for (const m of txt.matchAll(/(?<![\d.,])(\d{14}|\d{13}|\d{12}|\d{8})(?![\d.,])/g)) if (gtinOk(m[1])) return m[1];
+  return null;
+}
+async function readPdfTable(file) {
+  if (!window.pdfjsLib) {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const rows = [];
+  for (let p = 1; p <= Math.min(pdf.numPages, 80); p++) {
+    const items = (await (await pdf.getPage(p)).getTextContent()).items.filter(i => i.str && i.str.trim());
+    // Regroupe les morceaux de texte par ligne (même hauteur), puis en cellules (écart horizontal)
+    const lines = [];
+    for (const it of items) {
+      const y = it.transform[5], x = it.transform[4];
+      let l = lines.find(l => Math.abs(l.y - y) < 3); if (!l) { l = { y, items: [] }; lines.push(l); }
+      l.items.push({ x, w: it.width || 0, s: it.str });
+    }
+    lines.sort((a, b) => b.y - a.y);
+    for (const l of lines) {
+      l.items.sort((a, b) => a.x - b.x);
+      const cells = []; let cur = null;
+      for (const it of l.items) {
+        if (cur && it.x - cur.end < 8) { cur.s += (it.x - cur.end > 1 ? ' ' : '') + it.s; cur.end = it.x + it.w; }
+        else { cur = { s: it.s, end: it.x + it.w }; cells.push(cur); }
+      }
+      rows.push(cells.map(c => c.s.replace(/\s+/g, ' ').trim()).filter(Boolean));
+    }
+  }
+  // Pour chaque ligne contenant un code-barres valide : la désignation est la plus longue cellule avec des lettres
+  const clean = c => c.replace(/\b(EAN|GTIN|UDI|UPC|DI|Code[- ]?barres?|Code|Réf\.?|Ref\.?|Référence|Prix|PU|HT|TTC)\b\s*:?/gi, '').replace(/\d+[.,]\d{2}\s*€/g, '').replace(/^[\s:;|·-]+|[\s:;|·-]+$/g, '').trim();
+  const label = cells => cells.map(clean).filter(c => /[A-Za-zÀ-ÿ]{3}/.test(c) && !findCode(c)).sort((a, b) => b.length - a.length)[0] || '';
+  const out = new Map();
+  rows.forEach((cells, i) => {
+    const code = cells.map(findCode).find(Boolean); if (!code) return;
+    let name = label(cells.map(c => c.replace(code, '').trim()).filter(Boolean));
+    if (name.length < 3 && i > 0 && !rows[i - 1].some(findCode)) name = label(rows[i - 1]);
+    if (name.length < 3 && rows[i + 1] && !rows[i + 1].some(findCode)) name = label(rows[i + 1]);
+    if (!out.has(code)) out.set(code, [code, name]);
+  });
+  if (!out.size) throw new Error('Aucun code-barres trouvé dans ce PDF (catalogue scanné en image ?)');
+  return { header: ['Code-barres', 'Désignation'], body: [...out.values()] };
+}
 async function readTable(file) {
+  if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') return readPdfTable(file);
   if (!window.XLSX) await loadScript('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
   const buf = await file.arrayBuffer();
   let wb;
