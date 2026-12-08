@@ -77,6 +77,26 @@ async function gudid(di: string): Promise<Hit | null> {
 }
 
 // Variantes du DI à essayer : GTIN-14 et GTIN-13 ; HIBC sans « + »
+// Contrôle de disponibilité : chaque base est interrogée avec un produit de référence qu'elle connaît
+async function probe(name: string, url: string, isOk: (j: any) => boolean) {
+  const t0 = Date.now(); const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { Accept: "application/json", "User-Agent": "StockDent/1.0" } });
+    let ok = false; if (r.ok) { try { ok = isOk(await r.json()); } catch { ok = false; } }
+    return { name, ok, http: r.status, ms: Date.now() - t0 };
+  } catch (e) {
+    return { name, ok: false, http: (e as Error)?.name === "AbortError" ? "délai dépassé" : "injoignable", ms: Date.now() - t0 };
+  } finally { clearTimeout(t); }
+}
+async function status() {
+  const [eudamed, gudidS] = await Promise.all([
+    probe("EUDAMED", "https://api.datalake.sante.service.ec.europa.eu/eudamed/udi?format=json&api-version=v1.0&PRIMARY_DI=06958481466379",
+      (j) => (Array.isArray(j?.value) ? j.value : []).length > 0),
+    probe("GUDID (FDA)", "https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=30605861009653", (j) => !!j?.gudid?.device),
+  ]);
+  return { checked_at: new Date().toISOString(), sources: [eudamed, gudidS] };
+}
+
 function variants(code: string): string[] {
   const c = code.trim();
   if (/^\d{14}$/.test(c)) return c.startsWith("0") ? [c, c.slice(1)] : [c];
@@ -87,6 +107,11 @@ function variants(code: string): string[] {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (new URL(req.url).searchParams.get("status") === "1") {
+    const st = await status();
+    console.log(JSON.stringify({ status: st }));
+    return new Response(JSON.stringify(st), { headers: { ...CORS, "Content-Type": "application/json" } });
+  }
   let code = new URL(req.url).searchParams.get("code") ?? "";
   if (!code && req.method === "POST") { try { code = (await req.json())?.code ?? ""; } catch { /* corps vide */ } }
   code = String(code).trim();

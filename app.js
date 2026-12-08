@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.9';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -493,6 +493,9 @@ function renderSettings() {
     <p class="hint">Un résumé des alertes s'affiche une fois par jour à l'ouverture de l'appli.</p>
     <button class="btn ghost block" id="sNotif">${'Notification' in window && Notification.permission === 'granted' ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
   </div>
+  ${cloud && Store.session ? `<div class="card"><div class="row" style="justify-content:space-between"><b>Bases de données produits</b><button class="btn ghost" style="padding:6px 10px" id="dbCheck">Vérifier</button></div>
+    <p class="hint" style="margin:4px 0 0">Bases publiques interrogées pour trouver le nom d'un produit scanné.</p>
+    <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
   <div class="card"><b>Catalogue produits</b>
     <p class="hint">${S.catalog.length} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel ou CSV avec une colonne code-barres et une colonne désignation) pour que les produits soient reconnus dès le premier scan.</p>
     <label>Importer un fichier (.xlsx, .xls, .csv)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt">
@@ -549,9 +552,55 @@ function renderSettings() {
 
   $('#sJson').onclick = () => download('stockdent-sauvegarde-' + todayISO() + '.json', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements }), 'application/json');
   $('#sImp') && ($('#sImp').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.products)) throw 0; if (!confirm('Remplacer le stock actuel par cette sauvegarde ?')) return; Object.assign(S, { products: d.products, lots: d.lots || [], movements: d.movements || [] }); Store.saveLocal(); toast('Sauvegarde restaurée'); render(); } catch { toast('Fichier invalide'); } });
+  if ($('#dbStatus')) { $('#dbCheck').onclick = () => checkSources(true); checkSources(false); }
   $('#sCat').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => importCatalog(f)); };
   $('#sCatClear') && ($('#sCatClear').onclick = () => safe(async () => { if (!confirm('Vider tout le catalogue ? (le stock n\'est pas touché)')) return; await Store.clear('catalog'); renderSettings(); toast('Catalogue vidé'); }));
   $('#sTest').oninput = e => { $('#sTestOut').textContent = e.target.value ? JSON.stringify(StockParser.parseCode(e.target.value), null, 1) : ''; };
+}
+
+/* ---------- Disponibilité des bases EUDAMED et FDA ---------- */
+let srcCache = null;
+async function fetchSourceStatus() {
+  const { data, error } = await Store.sb.functions.invoke('lookup-udi?status=1', { body: {} });
+  if (error || !data?.sources) throw error || new Error('réponse vide');
+  srcCache = { t: Date.now(), st: data };
+  return data;
+}
+// Alerte pour l'administrateur de la plateforme : une fois par jour et à chaque changement d'état
+async function watchSources() {
+  if (!Store.isCloud() || !Store.isAdmin) return;
+  let st; try { st = await fetchSourceStatus(); } catch { return; }
+  const down = st.sources.filter(x => !x.ok).map(x => x.name);
+  const sig = down.join(',') || 'ok', prev = Settings.get('srcAlert', {});
+  const changed = prev.sig !== sig, newDay = prev.day !== todayISO();
+  if (!down.length) { if (changed && prev.sig && prev.sig !== 'ok') toast('Bases produits : tout est rétabli ✓', 4000); Settings.set('srcAlert', { sig, day: todayISO() }); return; }
+  if (!changed && !newDay) return;
+  Settings.set('srcAlert', { sig, day: todayISO() });
+  const msg = (down.length > 1 ? 'Les bases ' + down.join(' et ') + ' ne répondent pas' : 'La base ' + down[0] + ' ne répond pas') + (down.length < st.sources.length ? ' : le relais est assuré par l\'autre base.' : ' : les noms ne seront pas trouvés automatiquement.');
+  toast('⚠️ ' + msg, 6000);
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      const reg = await navigator.serviceWorker?.ready;
+      if (reg) reg.showNotification('StockDent — bases produits', { body: msg, icon: 'icons/icon-192.png', tag: 'sources' });
+    }
+  } catch { }
+}
+async function checkSources(force) {
+  const box = $('#dbStatus'); if (!box) return;
+  const show = st => {
+    const b = $('#dbStatus'); if (!b) return;
+    const role = { 'EUDAMED': 'Europe · prioritaire', 'GUDID (FDA)': 'États-Unis · relais' };
+    b.innerHTML = st.sources.map(x => {
+      const etat = x.ok ? ['ok', 'Disponible', ''] : x.http === 404 ? ['red', 'En panne', 'recherche de produits indisponible'] : typeof x.http === 'number' ? ['red', 'En panne', 'erreur ' + x.http] : ['red', 'Hors ligne', String(x.http)];
+      return `<div class="item"><span class="dot ${etat[0] === 'ok' ? '' : 'red'}"></span><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${role[x.name] || ''} · ${etat[2] ? esc(etat[2]) : x.ms + ' ms'}</div></div><span class="tag ${etat[0]}">${etat[1]}</span></div>`;
+    }).join('') + `<div class="hint" style="padding-top:6px">Vérifié à ${new Date(st.checked_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}${st.sources.some(x => x.ok) ? '' : ' · aucune base disponible : saisissez le nom à la main'}</div>`;
+  };
+  if (!force && srcCache && Date.now() - srcCache.t < 5 * 60000) return show(srcCache.st);
+  box.innerHTML = '<div class="hint" style="padding:8px 0">Vérification en cours…</div>';
+  try {
+    const data = await fetchSourceStatus();
+    show(data);
+  } catch (e) { const b = $('#dbStatus'); if (b) b.innerHTML = '<div class="hint" style="padding:8px 0;color:var(--red)">Impossible de joindre le service de recherche. Vérifiez la connexion.</div>'; }
 }
 
 /* ---------- Import de catalogue (Excel / CSV) ---------- */
@@ -793,7 +842,7 @@ async function enterCloud() {
   if (!Store.clinic) return showClinicSetup();
   closeSheet(); render();
   if (Store.clinic.access === 'expired') return showExpired();
-  dailyNotify();
+  dailyNotify(); watchSources();
 }
 function showLogin(mode = 'in') {
   const isNew = mode === 'new';
@@ -906,7 +955,7 @@ async function dailyNotify() {
   else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
   else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
-  else dailyNotify();
+  else { dailyNotify(); watchSources(); }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
       safe(async () => { await Store.load(); if (view !== 'scan') render(); else updateBadge(); });
