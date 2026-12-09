@@ -54,6 +54,7 @@
     'Graphique indisponible': 'Chart unavailable', 'Chargement…': 'Loading…', 'Base commune': 'Shared database',
     'produits connus': 'known products', 'saisies des cabinets': "practices' entries",
     'Noms partagés par les cabinets et noms officiels mémorisés': 'Names shared by practices and cached official names',
+    'Admin': 'Admin', '↻ Actualiser': '↻ Refresh', 'Export CSV des comptes': 'Export accounts (CSV)',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock

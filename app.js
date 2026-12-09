@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.5';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -203,11 +203,15 @@ function go(v) {
   if (view === 'scan' && v !== 'scan') stopScan();
   view = v;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-  $('#title').textContent = { scan: 'Scanner', stock: 'Stock', alerts: 'Alertes', history: 'Historique', settings: 'Réglages' }[v];
+  $('#title').textContent = { scan: 'Scanner', stock: 'Stock', alerts: 'Alertes', history: 'Historique', settings: 'Réglages', admin: 'Administration' }[v];
   render(); window.scrollTo(0, 0);
 }
 document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => go(b.dataset.v)));
-function render() { updateBadge(); ({ scan: renderScan, stock: renderStock, alerts: renderAlerts, history: renderHistory, settings: renderSettings })[view](); }
+function render() {
+  updateBadge();
+  const nb = $('#navAdmin'); if (nb) nb.hidden = !(Store.isCloud() && Store.isAdmin);
+  ({ scan: renderScan, stock: renderStock, alerts: renderAlerts, history: renderHistory, settings: renderSettings, admin: () => safe(renderAdmin) })[view]();
+}
 
 /* ---------- Scanner ---------- */
 let qr = null, scanning = false, scanTarget = 'main', pending = null;
@@ -497,7 +501,6 @@ function renderSettings() {
     ${Store.clinic.role === 'admin' ? `<label>Nom du cabinet</label><div class="row"><input id="cName" value="${esc(Store.clinic.name)}" maxlength="80"><button class="btn" id="cNameGo">Renommer</button></div>` : ''}
     ${Store.clinic.role === 'admin' ? `<label>Nouveau code du cabinet (6 chiffres)</label><div class="row"><input id="cCode" inputmode="numeric" maxlength="6" placeholder="••••••"><button class="btn" id="cCodeGo">Changer</button></div>` : ''}
   </div>` : ''}
-  ${cloud && Store.isAdmin ? `<div class="card"><b>Administration StockDent</b><p class="hint">Comptes, cabinets et activité sur toute la plateforme.</p><button class="btn block" id="sAdmin">Ouvrir le tableau de bord</button></div>` : ''}
   <div class="card"><b>Compte et partage</b>
     <p class="hint">${cloud ? (Store.session ? 'Connecté : ' + esc(Store.session.user.email) : 'Connexion requise.') : 'Mode local : les données restent sur ce téléphone, sans partage.'}</p>
     <div class="row" style="margin-top:6px">
@@ -565,7 +568,6 @@ function renderSettings() {
     toast('Vous avez quitté le cabinet'); await enterCloud();
   }));
   $('#cDel') && ($('#cDel').onclick = () => safe(showDeleteAccount));
-  $('#sAdmin') && ($('#sAdmin').onclick = () => safe(showAdmin));
   $('#sOn') && ($('#sOn').onclick = () => { Settings.set('localOnly', false); location.reload(); });
   $('#sOut') && ($('#sOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); });
   $('#sOff') && ($('#sOff').onclick = () => { if (confirm('Utiliser l\'appli en local sur ce téléphone (sans partage) ?')) { Settings.set('localOnly', true); location.reload(); } });
@@ -756,20 +758,22 @@ function exportStockCsv() {
 }
 
 /* ---------- Administration de la plateforme ---------- */
-async function showAdmin() {
-  openSheet('<h3>Administration</h3><p class="hint">Chargement…</p>');
+async function renderAdmin() {
+  if (!Store.isCloud() || !Store.isAdmin) return go('scan');
+  const put = html => { if (view === 'admin') $('#view').innerHTML = html; return view === 'admin'; };
+  put('<p class="hint" style="padding:16px"><span class="spin">⏳</span> <span>Chargement…</span></p>');
   const { data: d, error } = await Store.sb.rpc('admin_stats');
   if (error) throw error;
   let sh = null; try { sh = (await Store.sb.rpc('shared_stats')).data; } catch { }
-  if (d?.error) { closeSheet(); return toast(d.error); }
+  if (d?.error) { put('<p class="hint" style="padding:16px">' + esc(d.error) + '</p>'); return; }
   const price = 5, fmt = v => v ? new Date(v).toLocaleDateString(LOC()) : '—';
   const tile = (n, l) => `<div class="card" style="flex:1;margin:4px;padding:10px;text-align:center"><div style="font-size:24px;font-weight:700">${n}</div><div class="hint">${l}</div></div>`;
-  openSheet(`<h3>Administration StockDent</h3><p class="hint">Mis à jour le ${new Date().toLocaleString(LOC())}</p>
+  if (!put(`<div class="row" style="justify-content:space-between;align-items:center"><p class="hint" style="margin:0">Mis à jour le ${new Date().toLocaleString(LOC())}</p><button class="btn ghost" style="padding:6px 10px" id="aRefresh">↻ Actualiser</button></div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
     <h2 style="margin-left:0">Créations</h2>
-    <div class="card" style="padding:10px 12px"><div class="seg" id="gUnit" style="margin:0 0 8px"><button data-u="day">Jours</button><button data-u="week" class="on">Semaines</button><button data-u="month">Mois</button></div><div id="gChart"><p class="hint"><span class="spin">⏳</span> <span>Chargement…</span></p></div></div>
+    <div class="card" style="padding:10px 12px"><div class="seg small" id="gUnit" style="margin:0 0 8px"><button data-u="day" class="u">Jours</button><button data-u="week" class="u on">Semaines</button><button data-u="month" class="u">Mois</button></div><div id="gChart"><p class="hint"><span class="spin">⏳</span> <span>Chargement…</span></p></div></div>
     ${sh ? `<h2 style="margin-left:0">Base commune</h2><div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.total ?? sh.codes, 'produits connus')}${tile(sh.contributions, 'saisies des cabinets')}${sh.official != null ? tile(sh.official, 'noms officiels mémorisés') : ''}</div>
     <button class="btn ghost block" id="aNames" style="margin-bottom:8px">✏️ Corriger le nom d'un produit</button>` : ''}
     <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
@@ -780,8 +784,8 @@ async function showAdmin() {
     <h2 style="margin-left:0">Comptes (${d.users})</h2>
     <div class="card list" style="padding:2px 12px">${d.user_list.map(u => `<div class="item"><div class="grow"><div class="t">${esc(u.email)}</div>
       <div class="s">créé le ${fmt(u.created_at)} · ${u.clinic ? esc(u.clinic) + (u.role === 'admin' ? ' (admin)' : '') : '<span class="tag amb">sans cabinet</span>'} · dernière connexion ${fmt(u.last_sign_in_at)}</div></div></div>`).join('')}</div>
-    <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="aCsv">Export CSV</button><button class="btn" style="flex:1" id="aClose">Fermer</button></div>`);
-  $('#aClose').onclick = closeSheet;
+    <button class="btn ghost block" style="margin-top:12px" id="aCsv">Export CSV des comptes</button>`)) return;
+  $('#aRefresh').onclick = () => safe(renderAdmin);
   $('#aNames') && ($('#aNames').onclick = () => showNameFix());
   const loadGrowth = u => safe(async () => {
     document.querySelectorAll('#gUnit button').forEach(b => b.classList.toggle('on', b.dataset.u === u));
@@ -792,13 +796,13 @@ async function showAdmin() {
   });
   document.querySelectorAll('#gUnit button').forEach(b => b.onclick = () => loadGrowth(b.dataset.u));
   loadGrowth('week');
-  document.querySelectorAll('#sheet .aAct').forEach(sel => sel.onchange = () => safe(async () => {
+  document.querySelectorAll('#view .aAct').forEach(sel => sel.onchange = () => safe(async () => {
     const a = sel.value; if (!a) return;
     const name = sel.closest('.item').querySelector('.t').textContent;
     if (!confirm(sel.selectedOptions[0].text + ' pour « ' + name + ' » ?')) { sel.value = ''; return; }
     const { data: r, error: e } = await Store.sb.rpc('admin_set_plan', { p_clinic: sel.closest('.item').dataset.c, p_action: a });
     if (e) throw e; if (r?.error) return toast(r.error);
-    toast('Accès mis à jour'); showAdmin();
+    toast('Accès mis à jour'); renderAdmin();
   }));
   $('#aCsv').onclick = () => {
     const rows = [(LANG === 'en' ? ['Account', 'Created', 'Last sign-in', 'Practice', 'Role'] : ['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle'])].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
@@ -829,7 +833,7 @@ function showNameFix(code = '') {
     <div class="row"><input id="nfCode" style="flex:1" value="${esc(code)}"><button class="btn" id="nfGo">Voir</button></div>
     <div id="nfOut"></div>
     <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="nfBack">Retour</button></div>`);
-  $('#nfBack').onclick = () => safe(showAdmin);
+  $('#nfBack').onclick = closeSheet;
   const go = () => safe(async () => {
     const raw = $('#nfCode').value.trim(); if (!raw) return;
     const c = StockParser.parseCode(raw); const k = c.key || raw;
