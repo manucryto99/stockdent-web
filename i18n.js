@@ -24,7 +24,7 @@
     'Aucun lot ni date trouvés dans ce code': 'No lot or date found in this code',
     "Ce code ne contient que le lot / la date. Scannez d'abord le code produit.": 'This code only contains the lot / date. Scan the product code first.',
     'Code illisible': 'Unreadable code', 'Visez le code lot / péremption': 'Aim at the lot / expiry code',
-    'Nouveau produit': 'New product', 'Nom du produit': 'Product name', 'Catégorie': 'Category', 'Alerte si ≤': 'Alert if ≤',
+    'Nouveau produit': 'New product', 'Nom du produit': 'Product name', 'Catégorie': 'Category', 'Alerte si ≤': 'Alert if ≤', 'Alerte si stock ≤': 'Alert if stock ≤',
     'ex. Composite A2 seringue 4 g': 'e.g. Composite A2 syringe 4 g', 'ex. Restauration': 'e.g. Restorative',
     "Produit inconnu dans le stock : impossible de le sortir. Passez en « Entrée » pour l'enregistrer.": 'Product not in stock: it cannot be removed. Switch to “In” to register it.',
     'Lot': 'Lot', 'Péremption': 'Expiry', '📷 Scanner le code lot / péremption': '📷 Scan the lot / expiry code',

@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.9';
+const APP_VERSION = '2.10';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -245,8 +245,8 @@ async function startScan() {
   qr = new Html5Qrcode('reader', { verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true },
     formatsToSupport: [F.DATA_MATRIX, F.QR_CODE, F.CODE_128, F.CODE_39, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODE_93, F.AZTEC] });
   try {
-    // Cadre large et peu haut : un code-barres long y tient entier, un DataMatrix aussi
-    const box = (w, h) => ({ width: Math.floor(w * 0.92), height: Math.floor(Math.min(h * 0.7, w * 0.62)) });
+    // Zone de lecture presque plein cadre : un code-barres long passe dans tous les sens (horizontal ou vertical)
+    const box = (w, h) => ({ width: Math.floor(w * 0.94), height: Math.floor(h * 0.9) });
     const hit = text => { if (navigator.vibrate) navigator.vibrate(60); stopScan().then(() => onScan(text)); };
     try {
       await qr.start({ facingMode: 'environment' }, { fps: 15, qrbox: box, disableFlip: true,
@@ -288,6 +288,8 @@ async function onScan(text) {
   const p = S.products.find(x => x.code === c.key) || null;
   const cat = !p ? catByCode(c.key) : null;
   pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
+  if (p) { const sug = p.category ? null : suggestCat(p.name); pending.cat = p.category || sug || ''; pending.catAuto = !!sug; }
+  else if (!pending.cat && pending.name) { const sug = suggestCat(pending.name); if (sug) { pending.cat = sug; pending.catAuto = true; } }
   if (!p && scanMode === 'in') { pending.lookup = cat ? { state: 'found', name: cat.name, source: 'catalogue' } : { state: 'searching' }; showScanSheet(); lookupName(c); }
   else showScanSheet();
 }
@@ -386,6 +388,8 @@ function showScanSheet() {
   openSheet(`
     <h3>${p ? esc(p.name) : 'Nouveau produit'}</h3>
     <div class="code">${esc(P.c.type)} · ${esc(P.c.key)}</div>
+    ${p && !isIn ? `<div class="hint" style="margin-top:6px">🏷️ <span>${esc(p.category || 'Sans catégorie')}</span></div>` : ''}
+    ${p && isIn ? `<label>Catégorie <span class="sugg" id="pCatHint"${P.catAuto ? '' : ' hidden'}>✨ suggérée</span></label>${catSelect('pCat', P.cat || '')}` : ''}
     <div class="seg" style="margin:12px 0">
       <button class="in ${isIn ? 'on' : ''}" data-m="in">＋ Entrée</button>
       <button class="out ${!isIn ? 'on' : ''}" data-m="out">－ Sortie</button>
@@ -393,8 +397,8 @@ function showScanSheet() {
     ${!p ? (isIn ? `
       <label>Nom du produit</label><input id="pName" value="${esc(P.name)}" placeholder="ex. Composite A2 seringue 4 g">
       <div class="hint${!P.lookup || ['searching', 'shared', 'official'].includes(P.lookup.state) ? ' busy' : ''}" id="lookupHint">${P.lookup ? lookupText(P.lookup) : ''}</div>
-      <div class="row"><div style="flex:2"><label>Catégorie <span class="sugg" id="pCatHint"${P.catAuto ? '' : ' hidden'}>✨ suggérée</span></label>${catSelect('pCat', P.cat || '')}</div>
-      <div style="flex:1"><label>Alerte si ≤</label><input id="pMin" type="number" min="0" value="${P.min ?? 1}"></div></div>`
+      <label>Catégorie <span class="sugg" id="pCatHint"${P.catAuto ? '' : ' hidden'}>✨ suggérée</span></label>${catSelect('pCat', P.cat || '')}
+      <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="pMin" type="number" min="0" value="${P.min ?? 1}"></div><div style="flex:1"></div></div>`
       : `<div class="card" style="background:var(--redbg);color:var(--red)">Produit inconnu dans le stock : impossible de le sortir. Passez en « Entrée » pour l'enregistrer.</div>`) : ''}
     ${isIn ? `<div class="row"><div style="flex:1"><label>Lot</label><input id="pLot" value="${esc(P.lot || '')}"></div>
       <div style="flex:1"><label>Péremption</label><input id="pExp" type="date" value="${esc(P.expiry || '')}"></div></div>
@@ -432,6 +436,7 @@ function showScanSheet() {
         prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, created_at: new Date().toISOString() };
         await Store.put('products', prod);
       }
+      else if ((P.cat || null) !== (prod.category || null) && $('#pCat') !== null) { prod = { ...prod, category: P.cat || null }; await Store.put('products', prod); }
       await stockIn(prod, P.lot, P.expiry, P.qty);
       toast(`＋${P.qty} ${prod.name} (stock : ${totalOf(prod.id)})`);
     } else {
