@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -28,7 +28,7 @@ function sbConfig() {
 /* ---------- Données : local ou Supabase ---------- */
 const S = { products: [], lots: [], movements: [], catalog: [] };
 const Store = {
-  sb: null, session: null, clinic: null, isAdmin: false,
+  sb: null, session: null, clinic: null, isAdmin: false, catalogCount: 0,
   isCloud() { return !!this.sb; },
   async init() {
     const cfg = sbConfig();
@@ -54,7 +54,8 @@ const Store = {
       ]);
       if (m.error) throw m.error;
       S.products = p; S.lots = l; S.movements = m.data;
-      try { S.catalog = await this.all('catalog', 'code'); } catch (e) { console.warn('catalogue indisponible', e); S.catalog = []; }
+      S.catalog = [];
+      try { const { data } = await this.sb.rpc('catalog_count'); this.catalogCount = data || 0; } catch { this.catalogCount = 0; }
     } else {
       try { Object.assign(S, JSON.parse(localStorage.getItem('sd_data')) || {}); } catch { }
     }
@@ -271,6 +272,7 @@ async function onScan(text) {
   else showScanSheet();
 }
 const catByCode = code => S.catalog.find(x => x.code === code);
+const catalogSize = () => Store.isCloud() ? Store.catalogCount : S.catalog.length;
 function setLookup(c, info) {
   if (!pending || pending.c !== c) return;
   pending.lookup = info;
@@ -289,6 +291,15 @@ async function lookupName(c) {
   if (known) return setLookup(c, { state: 'found', name: known.name, manufacturer: known.manufacturer, reference: known.reference, source: known.source === 'Import' ? 'catalogue importé' : (known.source || 'catalogue'), category: known.category });
   setLookup(c, { state: 'searching' });
   let hit = null;
+  if (Store.isCloud() && Store.session) {
+    try {
+      const { data } = await Store.sb.rpc('find_product_name', { p_code: c.key });
+      if (data?.name) {
+        const src = data.scope === 'shared' ? 'Base commune StockDent' + (data.clinics > 1 ? ` (${data.clinics} cabinets)` : '') : (data.source === 'Import' ? 'catalogue importé' : (data.source || 'catalogue'));
+        return setLookup(c, { state: 'found', name: data.name, manufacturer: data.manufacturer, reference: data.reference, category: data.category, source: src });
+      }
+    } catch (e) { console.warn('base commune indisponible', e); }
+  }
   try {
     if (Store.isCloud() && Store.session) {
       const { data, error } = await Store.sb.functions.invoke('lookup-udi', { body: { code: c.key } });
@@ -305,6 +316,7 @@ async function lookupName(c) {
   if (!hit) return setLookup(c, { state: 'none' });
   setLookup(c, { state: 'found', ...hit });
   // Mémorisé dans le catalogue partagé : plus de recherche pour ce code
+  if (Store.isCloud()) Store.catalogCount++;
   safe(() => Store.putMany('catalog', [{ code: c.key, name: hit.name, manufacturer: hit.manufacturer || null, reference: hit.reference || null, category: null, source: hit.source, updated_at: new Date().toISOString() }], 'code'));
 }
 function showScanSheet() {
@@ -499,9 +511,9 @@ function renderSettings() {
     <p class="hint" style="margin:4px 0 0">Bases publiques interrogées pour trouver le nom d'un produit scanné.</p>
     <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
   <div class="card"><b>Catalogue produits</b>
-    <p class="hint">${S.catalog.length} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
+    <p class="hint">${catalogSize()} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
     <label>Importer un fichier (.xlsx, .xls, .csv, .pdf)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt,.pdf,application/pdf">
-    ${S.catalog.length ? '<button class="btn danger block" style="margin-top:10px" id="sCatClear">Vider le catalogue</button>' : ''}
+    ${catalogSize() ? '<button class="btn danger block" style="margin-top:10px" id="sCatClear">Vider le catalogue</button>' : ''}
   </div>
   <div class="card"><b>Données</b>
     <div class="row" style="margin-top:8px"><button class="btn ghost" style="flex:1" id="sCsv">Export Excel (CSV)</button><button class="btn ghost" style="flex:1" id="sJson">Sauvegarde</button></div>
@@ -557,7 +569,7 @@ function renderSettings() {
   $('#sImp') && ($('#sImp').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.products)) throw 0; if (!confirm('Remplacer le stock actuel par cette sauvegarde ?')) return; Object.assign(S, { products: d.products, lots: d.lots || [], movements: d.movements || [] }); Store.saveLocal(); toast('Sauvegarde restaurée'); render(); } catch { toast('Fichier invalide'); } });
   if ($('#dbStatus')) { $('#dbCheck').onclick = () => checkSources(true); checkSources(false); }
   $('#sCat').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => importCatalog(f)); };
-  $('#sCatClear') && ($('#sCatClear').onclick = () => safe(async () => { if (!confirm('Vider tout le catalogue ? (le stock n\'est pas touché)')) return; await Store.clear('catalog'); renderSettings(); toast('Catalogue vidé'); }));
+  $('#sCatClear') && ($('#sCatClear').onclick = () => safe(async () => { if (!confirm('Vider tout le catalogue ? (le stock n\'est pas touché)')) return; await Store.clear('catalog'); Store.catalogCount = 0; renderSettings(); toast('Catalogue vidé'); }));
   $('#sTest').oninput = e => { $('#sTestOut').textContent = e.target.value ? JSON.stringify(StockParser.parseCode(e.target.value), null, 1) : ''; };
 }
 
@@ -712,6 +724,7 @@ async function importCatalog(file) {
   $('#mGo').onclick = () => safe(async () => {
     const { rows } = build(); $('#mGo').disabled = true; $('#mGo').textContent = 'Import en cours…';
     await Store.putMany('catalog', rows, 'code');
+    if (Store.isCloud()) { const { data } = await Store.sb.rpc('catalog_count'); Store.catalogCount = data || 0; }
     closeSheet(); renderSettings(); toast(rows.length + ' référence(s) importée(s)');
   });
 }
@@ -727,6 +740,7 @@ async function showAdmin() {
   openSheet('<h3>Administration</h3><p class="hint">Chargement…</p>');
   const { data: d, error } = await Store.sb.rpc('admin_stats');
   if (error) throw error;
+  let sh = null; try { sh = (await Store.sb.rpc('shared_stats')).data; } catch { }
   if (d?.error) { closeSheet(); return toast(d.error); }
   const price = 5, fmt = v => v ? new Date(v).toLocaleDateString(LOC()) : '—';
   const tile = (n, l) => `<div class="card" style="flex:1;margin:4px;padding:10px;text-align:center"><div style="font-size:24px;font-weight:700">${n}</div><div class="hint">${l}</div></div>`;
@@ -734,6 +748,7 @@ async function showAdmin() {
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
+    ${sh ? `<div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.codes, 'produits dans la base commune')}${tile(sh.contributions, 'contributions des cabinets')}</div>` : ''}
     <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
     <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item" style="flex-wrap:wrap" data-c="${c.id}"><div class="grow"><div class="t">${esc(c.name)}</div>

@@ -34,7 +34,8 @@
     'Indiquez le nom du produit': 'Enter the product name', 'Plus aucun exemplaire en stock pour ce produit': 'No more units in stock for this product',
     'Recherche du nom dans la base publique des dispositifs médicaux…': 'Looking up the name in the public medical device database…',
     'Introuvable dans les bases publiques : saisissez le nom une fois.': 'Not found in public databases: enter the name once.',
-    'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue',
+    'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
+    'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock
     'Rechercher…': 'Search…', 'À surveiller': 'To watch', 'Sans catégorie': 'Uncategorised', 'Aucun résultat': 'No results',
     'Stock vide.': 'Stock is empty.', 'Scannez un produit en mode « Entrée » pour commencer.': 'Scan a product in “Stock in” mode to get started.',
@@ -216,6 +217,7 @@
     [/^Plus que (\d+) exemplaires? \(seuil (\d+)\)$/, (m, n, s) => `Only ${n} left (threshold ${s})`],
     [/^total (\d+)$/, (m, n) => `total ${n}`],
     [/^Lot scanné : (.+)$/, (m, l) => `Scanned lot: ${l}`],
+    [/^Base commune StockDent \((\d+) cabinets\)$/, (m, n) => `StockDent shared database (${n} practices)`],
     [/^Trouvé \((.+)\)$/, (m, s) => `Found (${t(s)})`],
     [/^réf\. (.+)$/, (m, r) => `ref. ${r}`],
     [/^lot (.+)$/, (m, l) => `lot ${l}`],
