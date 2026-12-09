@@ -1,6 +1,6 @@
 // StockDent — recherche du nom d'un dispositif médical à partir de son UDI-DI
-// Sources interrogées en parallèle : EUDAMED (API publique officielle, prioritaire) puis GUDID (FDA).
-// Au 08/12/2026, /udi d'EUDAMED répond 404 (panne côté Commission) : GUDID prend le relais automatiquement.
+// Sources interrogées en parallèle, par ordre de priorité : EUDAMED via BEUDAMED (clé BEUDAMED_API_KEY),
+// EUDAMED datalake (API publique, en panne sur /udi depuis le 08/12/2026), puis GUDID (FDA).
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 // Cache des noms officiels (table official_names, écrite uniquement ici avec la clé de service)
@@ -81,6 +81,30 @@ async function eudamedLake(di: string): Promise<Hit | null> {
   return null;
 }
 
+// BEUDAMED (relais EUDAMED, compte OpenRegulatory) : 1 crédit par appel, 1 000 crédits/mois en offre gratuite
+const BEU_KEY = Deno.env.get("BEUDAMED_API_KEY") ?? "";
+async function beudamedRaw(di: string, ms = 5000): Promise<{ status: number | string; json: any }> {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch("https://beudamed.com/api/v1/eudamed_devices/" + encodeURIComponent(di), {
+      signal: ctl.signal, headers: { Accept: "application/json", Authorization: "Bearer " + BEU_KEY, "User-Agent": "StockDent/1.0" } });
+    let json: any = null; try { json = await r.json(); } catch { /* corps vide */ }
+    return { status: r.status, json };
+  } catch (e) { return { status: (e as Error)?.name === "AbortError" ? "timeout" : "erreur", json: null }; }
+  finally { clearTimeout(t); }
+}
+async function beudamed(di: string): Promise<Hit | null> {
+  if (!BEU_KEY) return null;
+  const { status, json } = await beudamedRaw(di);
+  diag.push("beudamed.com:" + status);
+  if (status !== 200 || !json) return null;
+  const j = json.data ?? json;
+  // Champs normalisés : name (nom commercial), manufacturer_name, reference ; secours : tradeName du dossier EUDAMED brut
+  const name = txt(j.name) || txt(findKey(j.raw, /^trade.?names?$/i));
+  if (!name) return null;
+  return { name, manufacturer: txt(j.manufacturer_name) || undefined, reference: txt(j.reference) || undefined, source: "EUDAMED", di };
+}
+
 async function gudid(di: string): Promise<Hit | null> {
   const j = await getJson("https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=" + encodeURIComponent(di));
   const d = j?.gudid?.device;
@@ -108,12 +132,14 @@ async function probe(name: string, url: string, isOk: (j: any) => boolean) {
   } finally { clearTimeout(t); }
 }
 async function status() {
-  const [eudamed, gudidS] = await Promise.all([
+  const [eudamed, gudidS, beu] = await Promise.all([
     probe("EUDAMED", "https://api.datalake.sante.service.ec.europa.eu/eudamed/udi?format=json&api-version=v1.0&PRIMARY_DI=06958481466379",
       (j) => (Array.isArray(j?.value) ? j.value : []).length > 0),
     probe("GUDID (FDA)", "https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=30605861009653", (j) => !!j?.gudid?.device),
+    BEU_KEY ? (async () => { const t0 = Date.now(); const r = await beudamedRaw("06958481466379", 6000);
+      return { name: "BEUDAMED (EUDAMED)", ok: r.status === 200, http: r.status === 402 ? "quota atteint" : r.status === 401 ? "clé refusée" : r.status, ms: Date.now() - t0 }; })() : Promise.resolve(null),
   ]);
-  return { checked_at: new Date().toISOString(), sources: [eudamed, gudidS] };
+  return { checked_at: new Date().toISOString(), sources: [eudamed, gudidS, beu].filter(Boolean) };
 }
 
 function variants(code: string): string[] {
@@ -141,12 +167,13 @@ Deno.serve(async (req) => {
   const t0 = Date.now();
   diag = [];
   const results = await Promise.all([
+    beudamed(vs[0]).catch(() => null),
     ...vs.map((di) => eudamedLake(di).catch(() => null)),
     ...vs.map((di) => gudid(di).catch(() => null)),
   ]);
   const hit: Hit | null = results.find((r) => r) ?? null;
   // Fiable = aucune base en délai dépassé / erreur réseau / erreur serveur (le 404 d'EUDAMED /udi est ignoré tant qu'il est en panne)
-  const reliable = !diag.some((d) => /timeout|erreur|:5\d\d$/.test(d) && !/europa/.test(d));
+  const reliable = !diag.some((d) => (/timeout|erreur|:5\d\d$/.test(d) || /beudamed.*:40[12]$/.test(d)) && !/europa/.test(d));
   await cache(code, hit, reliable);
   console.log(JSON.stringify({ code, variants: vs, found: !!hit, source: hit?.source ?? null,
     http: diag, ms: Date.now() - t0 }));

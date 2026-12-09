@@ -55,6 +55,9 @@
     'produits connus': 'known products', 'saisies des cabinets': "practices' entries",
     'Noms partagés par les cabinets et noms officiels mémorisés': 'Names shared by practices and cached official names',
     'Admin': 'Admin', '↻ Actualiser': '↻ Refresh', 'Export CSV des comptes': 'Export accounts (CSV)',
+    'Europe · API publique de la Commission': 'Europe · European Commission public API', 'Quota atteint': 'Quota reached',
+    'quota mensuel épuisé, relais par les autres bases': 'monthly quota used up, other databases take over',
+    'Clé refusée': 'Key rejected', 'vérifier BEUDAMED_API_KEY dans Supabase': 'check BEUDAMED_API_KEY in Supabase',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock
@@ -95,7 +98,7 @@
     'Notifications non prises en charge sur ce navigateur': 'Notifications are not supported on this browser',
     'Bases de données produits': 'Product databases', 'Vérifier': 'Check',
     "Bases publiques interrogées pour trouver le nom d'un produit scanné.": 'Public databases used to find the name of a scanned product.',
-    'Vérification…': 'Checking…', 'Vérification en cours…': 'Checking…', 'Europe': 'Europe', 'prioritaire': 'primary', 'États-Unis': 'United States', 'relais': 'fallback',
+    'Vérification…': 'Checking…', 'Vérification en cours…': 'Checking…', 'Europe': 'Europe', 'prioritaire': 'primary', 'États-Unis': 'United States', 'relais': 'fallback', 'API publique de la Commission': 'European Commission public API',
     'Disponible': 'Available', 'En panne': 'Down', 'Hors ligne': 'Offline', 'recherche de produits indisponible': 'product search unavailable',
     'délai dépassé': 'timed out', 'injoignable': 'unreachable', 'aucune base disponible : saisissez le nom à la main': 'no database available: enter the name manually',
     'Impossible de joindre le service de recherche. Vérifiez la connexion.': 'Cannot reach the lookup service. Check your connection.',

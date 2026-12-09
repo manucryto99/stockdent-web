@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.7';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -600,7 +600,9 @@ async function fetchSourceStatus() {
 async function watchSources() {
   if (!Store.isCloud() || !Store.isAdmin) return;
   let st; try { st = await fetchSourceStatus(); } catch { return; }
-  const down = st.sources.filter(x => !x.ok).map(x => x.name);
+  // L'API publique EUDAMED n'est pas signalée tant que BEUDAMED (même base, via relais) répond
+  const beuOk = st.sources.some(x => /BEUDAMED/.test(x.name) && x.ok);
+  const down = st.sources.filter(x => !x.ok && !(beuOk && x.name === 'EUDAMED')).map(x => x.name);
   const sig = down.join(',') || 'ok', prev = Settings.get('srcAlert', {});
   const changed = prev.sig !== sig, newDay = prev.day !== todayISO();
   if (!down.length) { if (changed && prev.sig && prev.sig !== 'ok') toast('Bases produits : tout est rétabli ✓', 4000); Settings.set('srcAlert', { sig, day: todayISO() }); return; }
@@ -626,9 +628,10 @@ async function checkSources(force) {
   const box = $('#dbStatus'); if (!box) return;
   const show = st => {
     const b = $('#dbStatus'); if (!b) return;
-    const role = { 'EUDAMED': 'Europe · prioritaire', 'GUDID (FDA)': 'États-Unis · relais' };
-    b.innerHTML = st.sources.map(x => {
-      const etat = x.ok ? ['ok', 'Disponible', ''] : x.http === 404 ? ['red', 'En panne', 'recherche de produits indisponible'] : typeof x.http === 'number' ? ['red', 'En panne', 'erreur ' + x.http] : ['red', 'Hors ligne', String(x.http)];
+    const role = { 'BEUDAMED (EUDAMED)': 'Europe · prioritaire', 'EUDAMED': 'Europe · API publique de la Commission', 'GUDID (FDA)': 'États-Unis · relais' };
+    const order = n => /BEUDAMED/.test(n) ? 0 : n === 'EUDAMED' ? 1 : 2;
+    b.innerHTML = st.sources.slice().sort((a, c) => order(a.name) - order(c.name)).map(x => {
+      const etat = x.ok ? ['ok', 'Disponible', ''] : x.http === 'quota atteint' ? ['amb', 'Quota atteint', 'quota mensuel épuisé, relais par les autres bases'] : x.http === 'clé refusée' ? ['red', 'Clé refusée', 'vérifier BEUDAMED_API_KEY dans Supabase'] : x.http === 404 ? ['red', 'En panne', 'recherche de produits indisponible'] : typeof x.http === 'number' ? ['red', 'En panne', 'erreur ' + x.http] : ['red', 'Hors ligne', String(x.http)];
       return `<div class="item"><span class="dot ${etat[0] === 'ok' ? '' : 'red'}"></span><div class="grow"><div class="t">${esc(x.name)}</div><div class="s">${role[x.name] || ''} · ${etat[2] ? esc(etat[2]) : x.ms + ' ms'}</div></div><span class="tag ${etat[0]}">${etat[1]}</span></div>`;
     }).join('') + `<div class="hint" style="padding-top:6px">Vérifié à ${new Date(st.checked_at).toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' })}${st.sources.some(x => x.ok) ? '' : ' · aucune base disponible : saisissez le nom à la main'}</div>`;
   };
