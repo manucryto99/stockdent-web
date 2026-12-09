@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);

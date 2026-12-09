@@ -29,9 +29,8 @@ const CORS = {
 };
 type Hit = { name: string; manufacturer?: string; reference?: string; source: string; di: string };
 
-// Journal de diagnostic (statut HTTP de chaque source) pour la requête en cours
-let diag: string[] = [];
-async function getJson(url: string, ms = 5000): Promise<any | null> {
+// Journal de diagnostic (statut HTTP de chaque source), propre à chaque requête
+async function getJson(diag: string[], url: string, ms = 5000): Promise<any | null> {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
   const host = new URL(url).hostname.split(".").slice(-3).join(".");
@@ -66,9 +65,9 @@ function findKey(o: any, re: RegExp, depth = 0): any {
 }
 const normDi = (s: string) => String(s ?? "").replace(/^\++/, "").trim().toUpperCase();
 
-async function eudamedLake(di: string): Promise<Hit | null> {
+async function eudamedLake(diag: string[], di: string): Promise<Hit | null> {
   const u = "https://api.datalake.sante.service.ec.europa.eu/eudamed/udi?format=json&api-version=v1.0&PRIMARY_DI=" + encodeURIComponent(di);
-  const j = await getJson(u, 4000);
+  const j = await getJson(diag, u, 4000);
   if (!j) return null;
   const rows: any[] = Array.isArray(j) ? j : (j.value ?? j.data ?? j.items ?? j.results ?? [j]);
   for (const r of rows) {
@@ -93,7 +92,7 @@ async function beudamedRaw(di: string, ms = 5000): Promise<{ status: number | st
   } catch (e) { return { status: (e as Error)?.name === "AbortError" ? "timeout" : "erreur", json: null }; }
   finally { clearTimeout(t); }
 }
-async function beudamed(di: string): Promise<Hit | null> {
+async function beudamed(diag: string[], di: string): Promise<Hit | null> {
   if (!BEU_KEY) return null;
   const { status, json } = await beudamedRaw(di);
   diag.push("beudamed.com:" + status);
@@ -105,8 +104,8 @@ async function beudamed(di: string): Promise<Hit | null> {
   return { name, manufacturer: txt(j.manufacturer_name) || undefined, reference: txt(j.reference) || undefined, source: "EUDAMED", di };
 }
 
-async function gudid(di: string): Promise<Hit | null> {
-  const j = await getJson("https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=" + encodeURIComponent(di));
+async function gudid(diag: string[], di: string): Promise<Hit | null> {
+  const j = await getJson(diag, "https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=" + encodeURIComponent(di));
   const d = j?.gudid?.device;
   if (!d) return null;
   const brand = String(d.brandName ?? "").trim();
@@ -165,11 +164,11 @@ Deno.serve(async (req) => {
   }
   const vs = variants(code);
   const t0 = Date.now();
-  diag = [];
+  const diag: string[] = [];
   const results = await Promise.all([
-    beudamed(vs[0]).catch(() => null),
-    ...vs.map((di) => eudamedLake(di).catch(() => null)),
-    ...vs.map((di) => gudid(di).catch(() => null)),
+    beudamed(diag, vs[0]).catch(() => null),
+    ...vs.map((di) => eudamedLake(diag, di).catch(() => null)),
+    ...vs.map((di) => gudid(diag, di).catch(() => null)),
   ]);
   const hit: Hit | null = results.find((r) => r) ?? null;
   // Fiable = aucune base en délai dépassé / erreur réseau / erreur serveur (le 404 d'EUDAMED /udi est ignoré tant qu'il est en panne)

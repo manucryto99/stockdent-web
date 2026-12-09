@@ -114,7 +114,8 @@
     s = s.replace(/^\+/, '');
     let primary = null, sec = null;
     const slash = s.indexOf('/');
-    if (/^[A-Z]\d{3}/.test(s) && !s.startsWith('$')) {
+    // LIC (code étiqueteur) : 1 lettre puis 3 caractères alphanumériques (ex. D047, DIVO, EKUR)
+    if (/^[A-Z][A-Z0-9]{3}/.test(s) && !s.startsWith('$')) {
       if (slash >= 0) { primary = s.slice(0, slash); sec = s.slice(slash + 1, -1); }
       else {
         // clé de contrôle modulo 43 : on ne la retire que si elle est valide (sinon code saisi sans clé)
