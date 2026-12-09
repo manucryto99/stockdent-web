@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -268,7 +268,7 @@ async function onScan(text) {
   const p = S.products.find(x => x.code === c.key) || null;
   const cat = !p ? catByCode(c.key) : null;
   pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
-  if (!p && scanMode === 'in') { pending.lookup = cat ? null : { state: 'searching' }; showScanSheet(); lookupName(c); }
+  if (!p && scanMode === 'in') { pending.lookup = cat ? { state: 'found', name: cat.name, source: 'catalogue' } : { state: 'searching' }; showScanSheet(); lookupName(c); }
   else showScanSheet();
 }
 const catByCode = code => S.catalog.find(x => x.code === code);
@@ -279,43 +279,55 @@ function setLookup(c, info) {
   const inp = $('#pName');
   if (info.name && inp && !inp.value) { inp.value = info.name; pending.name = info.name; }
   const ic = $('#pCat'); if (info.category && ic && !ic.value) { ic.value = info.category; pending.cat = info.category; }
-  const h = $('#lookupHint'); if (h) h.textContent = lookupText(info);
+  setLookupHint(info);
 }
 function lookupText(L) {
-  if (!L || L.state === 'searching') return 'Recherche du nom dans la base publique des dispositifs médicaux…';
-  if (L.state === 'none') return 'Introuvable dans les bases publiques : saisissez le nom une fois.';
-  return 'Trouvé (' + L.source + ')' + (L.manufacturer ? ' · ' + L.manufacturer : '') + (L.reference ? ' · réf. ' + L.reference : '');
+  if (!L || L.state === 'searching') return '<span class="spin">⏳</span> <span>Recherche du nom…</span>';
+  if (L.state === 'shared') return '<span class="spin">⏳</span> <span>Recherche dans la base commune StockDent…</span>';
+  if (L.state === 'official') return '<span class="spin">⏳</span> <span>Recherche dans les bases officielles (EUDAMED, FDA)…</span>';
+  if (L.state === 'none') return '<span>Introuvable dans les bases : saisissez le nom une fois.</span>';
+  return '<span>✅</span> <span>' + esc('Trouvé (' + L.source + ')' + (L.manufacturer ? ' · ' + L.manufacturer : '') + (L.reference ? ' · réf. ' + L.reference : '')) + '</span>';
+}
+function setLookupHint(info) {
+  const h = $('#lookupHint'); if (!h) return;
+  h.innerHTML = lookupText(info);
+  h.classList.toggle('busy', ['searching', 'shared', 'official'].includes(info?.state));
 }
 async function lookupName(c) {
   const known = catByCode(c.key);
   if (known) return setLookup(c, { state: 'found', name: known.name, manufacturer: known.manufacturer, reference: known.reference, source: known.source === 'Import' ? 'catalogue importé' : (known.source || 'catalogue'), category: known.category });
-  setLookup(c, { state: 'searching' });
-  let hit = null;
+  let hit = null, shared = null, needOfficial = true;
   if (Store.isCloud() && Store.session) {
+    setLookup(c, { state: 'shared' });
     try {
       const { data } = await Store.sb.rpc('find_product_name', { p_code: c.key });
-      if (data?.name) {
-        const src = data.scope === 'shared' ? 'Base commune StockDent' + (data.clinics > 1 ? ` (${data.clinics} cabinets)` : '') : (data.source === 'Import' ? 'catalogue importé' : (data.source || 'catalogue'));
-        return setLookup(c, { state: 'found', name: data.name, manufacturer: data.manufacturer, reference: data.reference, category: data.category, source: src });
-      }
+      if (data?.name && data.scope !== 'shared')
+        return setLookup(c, { state: 'found', name: data.name, manufacturer: data.manufacturer, reference: data.reference, category: data.category,
+          source: data.scope === 'official' ? data.source : (data.source === 'Import' ? 'catalogue importé' : (data.source || 'catalogue')) });
+      if (data?.name) shared = data;
+      if (data && data.need_official === false) needOfficial = false;
     } catch (e) { console.warn('base commune indisponible', e); }
   }
-  try {
-    if (Store.isCloud() && Store.session) {
-      const { data, error } = await Store.sb.functions.invoke('lookup-udi', { body: { code: c.key } });
-      if (!error && data?.found) hit = data;
-    } else {
-      // Mode local : appel direct à GUDID (peut être bloqué par le navigateur)
-      const di = c.type === 'HIBC' ? c.key.replace(/^\+/, '') : c.gtin;
-      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000);
-      const r = await fetch('https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=' + encodeURIComponent(di), { signal: ctl.signal });
-      const d = r.ok ? (await r.json())?.gudid?.device : null;
-      if (d) hit = { name: [d.brandName, d.versionModelNumber].filter(Boolean).join(' '), manufacturer: d.companyName, source: 'GUDID (FDA)' };
-    }
-  } catch (e) { console.warn('recherche impossible', e); }
+  if (needOfficial) {
+    setLookup(c, { state: 'official' });
+    try {
+      if (Store.isCloud() && Store.session) {
+        const { data, error } = await Store.sb.functions.invoke('lookup-udi', { body: { code: c.key } });
+        if (!error && data?.found) hit = data;
+      } else {
+        // Mode local : appel direct à GUDID (peut être bloqué par le navigateur)
+        const di = c.type === 'HIBC' ? c.key.replace(/^\+/, '') : c.gtin;
+        const ctl = new AbortController(); setTimeout(() => ctl.abort(), 5000);
+        const r = await fetch('https://accessgudid.nlm.nih.gov/api/v3/devices/lookup.json?di=' + encodeURIComponent(di), { signal: ctl.signal });
+        const d = r.ok ? (await r.json())?.gudid?.device : null;
+        if (d) hit = { name: [d.brandName, d.versionModelNumber].filter(Boolean).join(' '), manufacturer: d.companyName, source: 'GUDID (FDA)' };
+      }
+    } catch (e) { console.warn('recherche impossible', e); }
+  }
+  if (!hit && shared) return setLookup(c, { state: 'found', name: shared.name, source: 'Base commune StockDent' + (shared.clinics > 1 ? ` (${shared.clinics} cabinets)` : '') });
   if (!hit) return setLookup(c, { state: 'none' });
   setLookup(c, { state: 'found', ...hit });
-  // Mémorisé dans le catalogue partagé : plus de recherche pour ce code
+  // Mémorisé dans le catalogue du cabinet : plus de recherche pour ce code
   if (Store.isCloud()) Store.catalogCount++;
   safe(() => Store.putMany('catalog', [{ code: c.key, name: hit.name, manufacturer: hit.manufacturer || null, reference: hit.reference || null, category: null, source: hit.source, updated_at: new Date().toISOString() }], 'code'));
 }
@@ -331,7 +343,7 @@ function showScanSheet() {
     </div>
     ${!p ? (isIn ? `
       <label>Nom du produit</label><input id="pName" value="${esc(P.name)}" placeholder="ex. Composite A2 seringue 4 g">
-      <div class="hint" id="lookupHint">${lookupText(P.lookup)}</div>
+      <div class="hint${!P.lookup || ['searching', 'shared', 'official'].includes(P.lookup.state) ? ' busy' : ''}" id="lookupHint">${P.lookup ? lookupText(P.lookup) : ''}</div>
       <div class="row"><div style="flex:2"><label>Catégorie</label><input id="pCat" list="cats" value="${esc(P.cat || '')}" placeholder="ex. Restauration"></div>
       <div style="flex:1"><label>Alerte si ≤</label><input id="pMin" type="number" min="0" value="${P.min ?? 1}"></div></div>`
       : `<div class="card" style="background:var(--redbg);color:var(--red)">Produit inconnu dans le stock : impossible de le sortir. Passez en « Entrée » pour l'enregistrer.</div>`) : ''}
@@ -748,7 +760,8 @@ async function showAdmin() {
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
-    ${sh ? `<div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.codes, 'produits dans la base commune')}${tile(sh.contributions, 'contributions des cabinets')}</div>` : ''}
+    ${sh ? `<div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.codes, 'produits dans la base commune')}${tile(sh.contributions, 'contributions des cabinets')}${sh.official != null ? tile(sh.official, 'noms officiels mémorisés') : ''}</div>
+    <button class="btn ghost block" id="aNames" style="margin-bottom:8px">✏️ Corriger le nom d'un produit</button>` : ''}
     <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
     <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item" style="flex-wrap:wrap" data-c="${c.id}"><div class="grow"><div class="t">${esc(c.name)}</div>
@@ -759,6 +772,7 @@ async function showAdmin() {
       <div class="s">créé le ${fmt(u.created_at)} · ${u.clinic ? esc(u.clinic) + (u.role === 'admin' ? ' (admin)' : '') : '<span class="tag amb">sans cabinet</span>'} · dernière connexion ${fmt(u.last_sign_in_at)}</div></div></div>`).join('')}</div>
     <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="aCsv">Export CSV</button><button class="btn" style="flex:1" id="aClose">Fermer</button></div>`);
   $('#aClose').onclick = closeSheet;
+  $('#aNames') && ($('#aNames').onclick = () => showNameFix());
   document.querySelectorAll('#sheet .aAct').forEach(sel => sel.onchange = () => safe(async () => {
     const a = sel.value; if (!a) return;
     const name = sel.closest('.item').querySelector('.t').textContent;
@@ -771,6 +785,43 @@ async function showAdmin() {
     const rows = [(LANG === 'en' ? ['Account', 'Created', 'Last sign-in', 'Practice', 'Role'] : ['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle'])].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
     download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
   };
+}
+
+/* ---------- Correction d'un nom dans la base commune (administrateur) ---------- */
+function showNameFix(code = '') {
+  openSheet(`<h3>Corriger le nom d'un produit</h3>
+    <p class="hint">Le nom validé ici remplace, pour tous les cabinets, celui des bases officielles et des saisies des cabinets. Le nom qu'un cabinet a lui-même enregistré reste prioritaire chez lui.</p>
+    <label>Code produit (GTIN 14 chiffres ou HIBC)</label>
+    <div class="row"><input id="nfCode" style="flex:1" value="${esc(code)}"><button class="btn" id="nfGo">Voir</button></div>
+    <div id="nfOut"></div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="nfBack">Retour</button></div>`);
+  $('#nfBack').onclick = () => safe(showAdmin);
+  const go = () => safe(async () => {
+    const raw = $('#nfCode').value.trim(); if (!raw) return;
+    const c = StockParser.parseCode(raw); const k = c.key || raw;
+    $('#nfOut').innerHTML = '<p class="hint"><span class="spin">⏳</span> <span>Recherche…</span></p>';
+    const { data: d, error } = await Store.sb.rpc('admin_name_info', { p_code: k }); if (error) throw error;
+    if (d?.error) return toast(d.error);
+    const o = d.official;
+    $('#nfOut').innerHTML = `<div class="code" style="margin:8px 0">${esc(k)}</div>
+      <div class="card"><b>Nom officiel</b><div class="hint">${o ? (o.found ? esc(o.name) + ' · ' + esc(o.source) : 'introuvable dans les bases officielles') : 'pas encore recherché'}</div></div>
+      <div class="card"><b>Saisies des cabinets</b><div class="hint">${d.contributions.length ? d.contributions.map(x => esc(x.name) + ' (' + x.n + ')').join('<br>') : 'aucune'}</div>
+      ${d.contributions.length ? '<button class="btn ghost block" id="nfClear" style="margin-top:8px">Effacer ces saisies</button>' : ''}</div>
+      <label>Nom validé</label><input id="nfName" value="${esc(o?.found ? o.name : (d.contributions[0]?.name || ''))}">
+      <button class="btn block" id="nfSave" style="margin-top:8px">Valider ce nom pour tous les cabinets</button>`;
+    $('#nfSave').onclick = () => safe(async () => {
+      const { data: r, error: e } = await Store.sb.rpc('admin_set_name', { p_code: k, p_name: $('#nfName').value }); if (e) throw e;
+      if (r?.error) return toast(r.error); toast('Nom validé'); go();
+    });
+    $('#nfClear') && ($('#nfClear').onclick = () => safe(async () => {
+      if (!confirm('Effacer les saisies des cabinets pour ce code ?')) return;
+      const { data: r, error: e } = await Store.sb.rpc('admin_clear_contributions', { p_code: k }); if (e) throw e;
+      if (r?.error) return toast(r.error); toast('Saisies effacées'); go();
+    }));
+  });
+  $('#nfGo').onclick = go;
+  $('#nfCode').onkeydown = e => { if (e.key === 'Enter') go(); };
+  if (code) go();
 }
 
 /* ---------- Fautes de frappe courantes dans les adresses e-mail ---------- */

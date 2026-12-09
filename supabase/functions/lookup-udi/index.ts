@@ -3,6 +3,25 @@
 // Au 08/12/2026, /udi d'EUDAMED répond 404 (panne côté Commission) : GUDID prend le relais automatiquement.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
+// Cache des noms officiels (table official_names, écrite uniquement ici avec la clé de service)
+const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SB_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+async function cache(code: string, hit: Hit | null, reliable: boolean) {
+  if (!SB_URL || !SB_KEY) return;
+  if (!hit && !reliable) return; // une source n'a pas répondu : on ne mémorise pas un « introuvable »
+  const h = { apikey: SB_KEY, Authorization: "Bearer " + SB_KEY, "Content-Type": "application/json" };
+  try {
+    const cur = await fetch(SB_URL + "/rest/v1/official_names?select=source,found&code=eq." + encodeURIComponent(code), { headers: h });
+    const row = cur.ok ? (await cur.json())[0] : null;
+    if (row?.found && row.source === "StockDent (validé)") return; // nom corrigé par l'administrateur : prioritaire
+    await fetch(SB_URL + "/rest/v1/official_names?on_conflict=code", {
+      method: "POST", headers: { ...h, Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ code, found: !!hit, name: hit?.name ?? null, manufacturer: hit?.manufacturer ?? null,
+        reference: hit?.reference ?? null, source: hit?.source ?? "EUDAMED + GUDID", checked_at: new Date().toISOString() }),
+    });
+  } catch (e) { console.warn("cache", e); }
+}
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -126,6 +145,9 @@ Deno.serve(async (req) => {
     ...vs.map((di) => gudid(di).catch(() => null)),
   ]);
   const hit: Hit | null = results.find((r) => r) ?? null;
+  // Fiable = aucune base en délai dépassé / erreur réseau / erreur serveur (le 404 d'EUDAMED /udi est ignoré tant qu'il est en panne)
+  const reliable = !diag.some((d) => /timeout|erreur|:5\d\d$/.test(d) && !/europa/.test(d));
+  await cache(code, hit, reliable);
   console.log(JSON.stringify({ code, variants: vs, found: !!hit, source: hit?.source ?? null,
     http: diag, ms: Date.now() - t0 }));
   const debug = new URL(req.url).searchParams.get("debug") === "1";

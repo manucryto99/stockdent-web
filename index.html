@@ -71,6 +71,8 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#0f1f1e;color:#fff;padding:11px 16px;border-radius:12px;font-size:14px;z-index:30;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw;text-align:center}
 #toast.show{opacity:1}
 .hint{font-size:13px;color:var(--mute)}
+.spin{display:inline-block;animation:spin 1.4s ease-in-out infinite}@keyframes spin{0%{transform:rotate(0)}45%,50%{transform:rotate(180deg)}95%,100%{transform:rotate(360deg)}}
+.hint.busy{color:var(--pri);font-weight:600}
 .lotline{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
 .lotline .grow{flex:1}
 .mini{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:18px}
