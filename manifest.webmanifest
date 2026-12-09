@@ -1,16 +1,33 @@
 {
-  "name": "StockDent — stock du cabinet",
+  "id": "/stockdent-web/",
+  "name": "StockDent — stock du cabinet dentaire",
   "short_name": "StockDent",
-  "description": "Gestion du stock de matériel dentaire par scan de code-barres",
+  "description": "Gérez le stock de matériel de votre cabinet dentaire en scannant les codes UDI : lots, dates de péremption, alertes de stock bas, partage entre les membres du cabinet.",
   "lang": "fr",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#f4f7f7",
   "theme_color": "#0f766e",
+  "categories": ["business", "productivity", "medical"],
+  "prefer_related_applications": false,
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Scanner", "short_name": "Scanner", "url": "./#scan", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Alertes", "short_name": "Alertes", "url": "./#alerts", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Stock", "short_name": "Stock", "url": "./#stock", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "screenshots": [
+    { "src": "screenshots/fr-1-scan.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Scan d'un produit : nom, catégorie, lot et péremption remplis automatiquement" },
+    { "src": "screenshots/fr-2-stock.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Stock classé par catégorie" },
+    { "src": "screenshots/fr-3-alertes.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Alertes de péremption et de stock bas" },
+    { "src": "screenshots/fr-4-produit.png", "sizes": "1080x1920", "type": "image/png", "form_factor": "narrow", "label": "Fiche produit avec les lots" }
   ]
 }

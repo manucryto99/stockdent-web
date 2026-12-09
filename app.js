@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.13';
+const APP_VERSION = '2.14';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
 const $ = (s, r = document) => r.querySelector(s);
@@ -493,8 +493,8 @@ function showProduct(id) {
   openSheet(`
     <h3>${p._new ? 'Nouveau produit' : esc(p.name)}</h3>${p.code ? `<div class="code">${esc(p.code)}</div>` : ''}
     <label>Nom</label><input id="eName" value="${esc(p.name)}">
-    <div class="row"><div style="flex:2"><label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}</div>
-    <div style="flex:1"><label>Alerte si ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div></div>
+    <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
+    <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div><div style="flex:1"></div></div>
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
     ${!p._new ? `<h2 style="margin-left:0">Lots en stock · total ${totalOf(p.id)}</h2>
     ${ls.length ? ls.map(l => `<div class="lotline" data-l="${l.id}"><div class="grow"><b>Lot ${esc(l.lot || '—')}</b><div class="hint">exp. ${fmtDate(l.expiry)}${l.expiry ? ` (${daysUntil(l.expiry) < 0 ? 'périmé' : 'J-' + daysUntil(l.expiry)})` : ''}</div></div>
@@ -1265,7 +1265,8 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
   await safe(() => Store.init());
   await safe(() => Store.load());
-  render();
+  // Raccourcis de l'icône (appui long) : #scan, #stock, #alerts…
+  const hv = location.hash.slice(1); if (['scan', 'stock', 'alerts', 'history', 'settings'].includes(hv)) { history.replaceState(null, '', location.pathname); go(hv); } else render();
   hideSplash();
   if (Store.isCloud() && Store.session && Store.recovery) showNewPassword();
   else if (Store.isCloud() && !Store.session) showLogin();
