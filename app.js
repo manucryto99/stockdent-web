@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.11';
+const APP_VERSION = '2.12';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -228,16 +228,23 @@ function renderScan() {
     <div class="row"><input id="manualCode" placeholder="Code-barres…" autocomplete="off"><button class="btn" id="manualGo">OK</button></div>
     <p class="hint" style="margin-bottom:0">Pas de code sur l'emballage ? Ajoutez le produit depuis l'onglet Stock.</p>
   </div>`;
-  document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { scanMode = b.dataset.m; Settings.set('scanMode', scanMode); renderScan(); if (scanning) startScan(); });
+  // Changement Entrée / Sortie : on ne touche pas à la caméra (la relancer créait une 2e image)
+  document.querySelectorAll('#view .seg button').forEach(b => b.onclick = () => {
+    scanMode = b.dataset.m; Settings.set('scanMode', scanMode);
+    document.querySelectorAll('#view .seg button').forEach(x => x.classList.toggle('on', x.dataset.m === scanMode));
+  });
   $('#camBtn').onclick = () => scanning ? stopScan(true) : startScan();
   const go2 = () => { const v = $('#manualCode').value; if (v.trim()) { $('#manualCode').value = ''; onScan(v); } };
   $('#manualGo').onclick = go2;
   $('#manualCode').addEventListener('keydown', e => { if (e.key === 'Enter') go2(); });
   if (Settings.get('autoCam', true) && Settings.get('camOk')) startScan();
 }
-async function startScan() {
+// Démarrages de caméra sérialisés : deux démarrages simultanés affichaient deux images côte à côte
+let camQueue = Promise.resolve();
+function startScan() { camQueue = camQueue.then(startScanNow, startScanNow); return camQueue; }
+async function startScanNow() {
   if (!window.Html5Qrcode) return toast('Lecteur indisponible (pas de connexion au premier lancement ?)');
-  if (scanning) await stopScan();
+  if (scanning || qr) await stopScan();
   const el = $('#reader'); if (!el) return;
   el.textContent = '';
   const F = Html5QrcodeSupportedFormats;
@@ -259,8 +266,8 @@ async function startScan() {
   } catch (e) { el.textContent = 'Caméra inaccessible : autorisez-la dans le navigateur.'; toast(String(e.message || e)); }
 }
 async function stopScan(user) {
-  if (qr && scanning) { try { await qr.stop(); qr.clear(); } catch { } }
-  scanning = false;
+  if (qr) { try { if (scanning || qr.isScanning) await qr.stop(); } catch { } try { qr.clear(); } catch { } }
+  qr = null; scanning = false;
   if (user) Settings.set('camOk', false);
   const b = $('#camBtn'); if (b) b.textContent = 'Démarrer la caméra';
   const el = $('#reader'); if (el && !el.querySelector('video')) el.textContent = 'Caméra arrêtée';
