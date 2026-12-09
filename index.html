@@ -30,6 +30,14 @@ main{padding:0 14px calc(90px + env(safe-area-inset-bottom))}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:6}
 nav button{flex:1;border:0;background:none;color:var(--mute);padding:8px 0 7px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;position:relative}
 nav button[hidden]{display:none}
+#splash{position:fixed;inset:0;z-index:100;background:#f4f7f7;display:flex;align-items:center;justify-content:center;transition:opacity .35s}
+#splash.hide{opacity:0;pointer-events:none}
+.sp-in{display:flex;flex-direction:column;align-items:center}
+.sp-name{font-size:34px;font-weight:800;color:#0f766e;letter-spacing:.5px;margin-bottom:18px}
+.sp-logo{position:relative}.sp-logo img{width:150px;height:150px;display:block}
+.sp-ver{position:absolute;right:-6px;bottom:-22px;font-size:13px;font-weight:600;color:#64748b}
+.sp-load{display:flex;gap:6px;margin-top:44px}.sp-load i{width:8px;height:8px;border-radius:50%;background:#0f766e;opacity:.25;animation:spd 1s infinite}
+.sp-load i:nth-child(2){animation-delay:.15s}.sp-load i:nth-child(3){animation-delay:.3s}@keyframes spd{40%{opacity:1}}
 nav button svg{width:24px;height:24px}
 nav button.on{color:var(--pri);font-weight:600}
 .badge{position:absolute;top:3px;left:calc(50% + 6px);background:var(--red);color:#fff;border-radius:99px;font-size:10px;min-width:17px;padding:1px 4px;font-weight:700}
@@ -81,6 +89,7 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 </style>
 </head>
 <body>
+<div id="splash"><div class="sp-in"><div class="sp-name">StockDent</div><div class="sp-logo"><img src="icons/logo.svg" alt=""><span class="sp-ver" id="spVer"></span></div><div class="sp-load"><i></i><i></i><i></i></div></div></div>
 <header><div class="brand"><img src="icons/logo.svg" alt=""><span>StockDent</span><button class="langbtn" id="langBtn" type="button">EN</button><span class="ver" id="appVer"></span></div><div class="bar"><h1 id="title">Scanner</h1><span class="pill" id="modePill">Local</span></div></header>
 <main id="view"></main>
 <nav id="nav">

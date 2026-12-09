@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -1106,10 +1106,15 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   const lb = $('#langBtn'); if (lb) { lb.textContent = LANG === 'en' ? 'FR' : 'EN'; lb.title = LANG === 'en' ? 'Passer en français' : 'Switch to English'; lb.onclick = () => setLang(LANG === 'en' ? 'fr' : 'en'); }
   if (/type=signup/.test(location.hash)) setTimeout(() => { history.replaceState(null, '', location.pathname); toast('Adresse e-mail confirmée'); }, 1500);
   $('#appVer').textContent = 'v' + APP_VERSION;
+  const spV = $('#spVer'); if (spV) spV.textContent = 'v' + APP_VERSION;
+  const t0 = Date.now();
+  const hideSplash = () => setTimeout(() => { const sp = $('#splash'); if (!sp) return; sp.classList.add('hide'); setTimeout(() => sp.remove(), 400); }, Math.max(0, 1300 - (Date.now() - t0)));
+  setTimeout(hideSplash, 8000); // filet de sécurité si le réseau est lent
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
   await safe(() => Store.init());
   await safe(() => Store.load());
   render();
+  hideSplash();
   if (Store.isCloud() && Store.session && Store.recovery) showNewPassword();
   else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
