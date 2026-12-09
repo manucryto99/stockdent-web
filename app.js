@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -521,6 +521,7 @@ function renderSettings() {
   </div>
   ${cloud && Store.session ? `<div class="card"><div class="row" style="justify-content:space-between"><b>Bases de données produits</b><button class="btn ghost" style="padding:6px 10px" id="dbCheck">Vérifier</button></div>
     <p class="hint" style="margin:4px 0 0">Bases publiques interrogées pour trouver le nom d'un produit scanné.</p>
+    <div class="list"><div class="item"><span class="dot"></span><div class="grow"><div class="t">Base commune</div><div class="s">Noms partagés par les cabinets et noms officiels mémorisés</div></div><span class="tag ok" id="sharedCount">…</span></div></div>
     <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
   <div class="card"><b>Catalogue produits</b>
     <p class="hint">${catalogSize()} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
@@ -579,7 +580,7 @@ function renderSettings() {
 
   $('#sJson').onclick = () => download('stockdent-sauvegarde-' + todayISO() + '.json', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements }), 'application/json');
   $('#sImp') && ($('#sImp').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const d = JSON.parse(await f.text()); if (!Array.isArray(d.products)) throw 0; if (!confirm('Remplacer le stock actuel par cette sauvegarde ?')) return; Object.assign(S, { products: d.products, lots: d.lots || [], movements: d.movements || [] }); Store.saveLocal(); toast('Sauvegarde restaurée'); render(); } catch { toast('Fichier invalide'); } });
-  if ($('#dbStatus')) { $('#dbCheck').onclick = () => checkSources(true); checkSources(false); }
+  if ($('#dbStatus')) { $('#dbCheck').onclick = () => { checkSources(true); loadSharedCount(); }; checkSources(false); loadSharedCount(); }
   $('#sCat').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) safe(() => importCatalog(f)); };
   $('#sCatClear') && ($('#sCatClear').onclick = () => safe(async () => { if (!confirm('Vider tout le catalogue ? (le stock n\'est pas touché)')) return; await Store.clear('catalog'); Store.catalogCount = 0; renderSettings(); toast('Catalogue vidé'); }));
   $('#sTest').oninput = e => { $('#sTestOut').textContent = e.target.value ? JSON.stringify(StockParser.parseCode(e.target.value), null, 1) : ''; };
@@ -610,6 +611,13 @@ async function watchSources() {
       const reg = await navigator.serviceWorker?.ready;
       if (reg) reg.showNotification(tr('StockDent — bases produits'), { body: tr(msg), icon: 'icons/icon-192.png', tag: 'sources' });
     }
+  } catch { }
+}
+async function loadSharedCount() {
+  try {
+    const { data, error } = await Store.sb.rpc('shared_count');
+    const el = $('#sharedCount'); if (!el) return;
+    el.textContent = error || data == null ? '—' : data.toLocaleString(LOC()) + ' ' + (data > 1 ? 'produits' : 'produit');
   } catch { }
 }
 async function checkSources(force) {
@@ -760,7 +768,9 @@ async function showAdmin() {
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.users, 'comptes')}${tile(d.users_with_clinic, 'rattachés à un cabinet')}${tile(d.clinics, 'cabinets')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile('+' + d.users_7d, 'comptes sur 7 j')}${tile('+' + d.users_30d, 'comptes sur 30 j')}${tile(d.active_clinics_30d, 'cabinets actifs 30 j')}</div>
     <div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(d.clinics_paid, 'cabinets payants')}${tile(d.clinics_trial, 'cabinets en essai')}${tile(d.clinics - d.clinics_paid - d.clinics_trial, 'offerts / expirés')}</div>
-    ${sh ? `<div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.codes, 'produits dans la base commune')}${tile(sh.contributions, 'contributions des cabinets')}${sh.official != null ? tile(sh.official, 'noms officiels mémorisés') : ''}</div>
+    <h2 style="margin-left:0">Créations</h2>
+    <div class="card" style="padding:10px 12px"><div class="seg" id="gUnit" style="margin:0 0 8px"><button data-u="day">Jours</button><button data-u="week" class="on">Semaines</button><button data-u="month">Mois</button></div><div id="gChart"><p class="hint"><span class="spin">⏳</span> <span>Chargement…</span></p></div></div>
+    ${sh ? `<h2 style="margin-left:0">Base commune</h2><div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.total ?? sh.codes, 'produits connus')}${tile(sh.contributions, 'saisies des cabinets')}${sh.official != null ? tile(sh.official, 'noms officiels mémorisés') : ''}</div>
     <button class="btn ghost block" id="aNames" style="margin-bottom:8px">✏️ Corriger le nom d'un produit</button>` : ''}
     <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
@@ -773,6 +783,15 @@ async function showAdmin() {
     <div class="row" style="margin-top:12px"><button class="btn ghost" style="flex:1" id="aCsv">Export CSV</button><button class="btn" style="flex:1" id="aClose">Fermer</button></div>`);
   $('#aClose').onclick = closeSheet;
   $('#aNames') && ($('#aNames').onclick = () => showNameFix());
+  const loadGrowth = u => safe(async () => {
+    document.querySelectorAll('#gUnit button').forEach(b => b.classList.toggle('on', b.dataset.u === u));
+    const { data: g, error: e } = await Store.sb.rpc('admin_growth', { p_unit: u });
+    const box = $('#gChart'); if (!box) return;
+    if (e || !Array.isArray(g)) { box.innerHTML = '<p class="hint">Graphique indisponible</p>'; return; }
+    box.innerHTML = growthChart(g, u);
+  });
+  document.querySelectorAll('#gUnit button').forEach(b => b.onclick = () => loadGrowth(b.dataset.u));
+  loadGrowth('week');
   document.querySelectorAll('#sheet .aAct').forEach(sel => sel.onchange = () => safe(async () => {
     const a = sel.value; if (!a) return;
     const name = sel.closest('.item').querySelector('.t').textContent;
@@ -785,6 +804,21 @@ async function showAdmin() {
     const rows = [(LANG === 'en' ? ['Account', 'Created', 'Last sign-in', 'Practice', 'Role'] : ['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle'])].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
     download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
   };
+}
+
+/* ---------- Graphique des créations de comptes et de cabinets ---------- */
+function growthChart(g, unit) {
+  const W = 340, H = 150, top = 16, bot = 22, left = 4, n = g.length, slot = (W - left) / n, bw = Math.min(11, slot / 2 - 2);
+  const max = Math.max(1, ...g.map(x => Math.max(x.users, x.clinics)));
+  const y = v => top + (H - top - bot) * (1 - v / max), h0 = H - bot;
+  const lab = p => { const d = new Date(p + 'T12:00:00'); return unit === 'month' ? d.toLocaleDateString(LOC(), { month: 'short' }) : d.toLocaleDateString(LOC(), { day: 'numeric', month: unit === 'day' ? 'numeric' : 'short' }); };
+  const bar = (x, v, col) => v ? `<rect x="${x}" y="${y(v)}" width="${bw}" height="${h0 - y(v)}" rx="2" fill="${col}"><title>${v}</title></rect><text x="${x + bw / 2}" y="${y(v) - 3}" font-size="9" text-anchor="middle" fill="var(--mute)">${v}</text>` : '';
+  const bars = g.map((x, i) => { const cx = left + slot * i + slot / 2; return bar(cx - bw - 1, x.users, 'var(--pri)') + bar(cx + 1, x.clinics, 'var(--amb)') +
+    (i % 2 === n % 2 || n <= 7 ? `<text x="${cx}" y="${H - 6}" font-size="9" text-anchor="middle" fill="var(--mute)">${lab(x.p)}</text>` : ''); }).join('');
+  const sum = k => g.reduce((a, x) => a + x[k], 0);
+  const per = { day: '12 derniers jours', week: '12 dernières semaines', month: '12 derniers mois' }[unit];
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Créations de comptes et de cabinets"><line x1="0" x2="${W}" y1="${h0}" y2="${h0}" stroke="var(--line)"/>${bars}</svg>
+    <div class="row" style="gap:14px;font-size:13px;margin-top:4px;flex-wrap:wrap"><span><span class="dot" style="display:inline-block;background:var(--pri)"></span> <span>Comptes</span> : <b>${sum('users')}</b></span><span><span class="dot" style="display:inline-block;background:var(--amb)"></span> <span>Cabinets</span> : <b>${sum('clinics')}</b></span><span class="hint">${per}</span></div>`;
 }
 
 /* ---------- Correction d'un nom dans la base commune (administrateur) ---------- */
