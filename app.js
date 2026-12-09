@@ -1106,7 +1106,7 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   const lb = $('#langBtn'); if (lb) { lb.textContent = LANG === 'en' ? 'FR' : 'EN'; lb.title = LANG === 'en' ? 'Passer en français' : 'Switch to English'; lb.onclick = () => setLang(LANG === 'en' ? 'fr' : 'en'); }
   if (/type=signup/.test(location.hash)) setTimeout(() => { history.replaceState(null, '', location.pathname); toast('Adresse e-mail confirmée'); }, 1500);
   $('#appVer').textContent = 'v' + APP_VERSION;
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => { });
   await safe(() => Store.init());
   await safe(() => Store.load());
   render();
