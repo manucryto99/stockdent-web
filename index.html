@@ -19,7 +19,8 @@ html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui
 header{position:sticky;top:0;z-index:5;background:var(--bg)}
 .brand{display:flex;align-items:center;gap:7px;padding:calc(4px + env(safe-area-inset-top)) 14px 4px;background:linear-gradient(90deg,#0a4f4a,#0f766e 60%,#14a394);color:#fff;font-size:13px;font-weight:700;letter-spacing:.02em;box-shadow:0 1px 3px rgba(0,0,0,.18)}
 .brand img{width:20px;height:20px;border-radius:5px;box-shadow:0 1px 2px rgba(0,0,0,.3)}
-.brand .langbtn{margin-left:auto;border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;font:inherit;font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;cursor:pointer}
+.brand .helpbtn{margin-left:auto;width:22px;height:22px;border-radius:50%;border:1px solid rgba(255,255,255,.6);background:rgba(255,255,255,.15);color:#fff;font:inherit;font-size:13px;font-weight:800;line-height:1;padding:0;cursor:pointer}
+.brand .langbtn{margin-left:6px;border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;font:inherit;font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;cursor:pointer}
 .brand .ver{font-weight:500;font-size:11px;opacity:.85;background:rgba(255,255,255,.16);padding:1px 7px;border-radius:99px}
 .plannote{font-size:12.5px;font-weight:600;padding:5px 14px;background:var(--ambbg);color:var(--amb);text-align:center}
 .plannote.soon{background:var(--redbg);color:var(--red)}
@@ -30,6 +31,7 @@ main{padding:0 14px calc(90px + env(safe-area-inset-bottom))}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:6}
 nav button{flex:1;border:0;background:none;color:var(--mute);padding:8px 0 7px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;position:relative}
 nav button[hidden]{display:none}
+.help details{border:1px solid var(--line);border-radius:12px;margin:8px 0;padding:2px 12px;background:#fff}.help summary{font-weight:700;padding:9px 0;cursor:pointer}.help ul{margin:0 0 10px;padding-left:18px}.help li{font-size:14px;margin:5px 0;line-height:1.45}
 .sugg{font-size:11px;font-weight:600;color:var(--pri);margin-left:4px}.sugg[hidden]{display:none}
 select{width:100%;font:inherit;padding:11px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;color:inherit}
 #splash{position:fixed;inset:0;z-index:100;background:#f4f7f7;display:flex;align-items:center;justify-content:center;transition:opacity .35s}
@@ -92,7 +94,7 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 </head>
 <body>
 <div id="splash"><div class="sp-in"><div class="sp-name">StockDent</div><div class="sp-logo"><img src="icons/logo.svg" alt=""><span class="sp-ver" id="spVer"></span></div><div class="sp-load"><i></i><i></i><i></i></div></div></div>
-<header><div class="brand"><img src="icons/logo.svg" alt=""><span>StockDent</span><button class="langbtn" id="langBtn" type="button">EN</button><span class="ver" id="appVer"></span></div><div class="bar"><h1 id="title">Scanner</h1><span class="pill" id="modePill">Local</span></div></header>
+<header><div class="brand"><img src="icons/logo.svg" alt=""><span>StockDent</span><button class="helpbtn" id="helpBtn" type="button" title="Aide" aria-label="Aide">?</button><button class="langbtn" id="langBtn" type="button">EN</button><span class="ver" id="appVer"></span></div><div class="bar"><h1 id="title">Scanner</h1><span class="pill" id="modePill">Local</span></div></header>
 <main id="view"></main>
 <nav id="nav">
   <button data-v="scan" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V4h3M21 7V4h-3M3 17v3h3M21 17v3h-3M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>Scanner</button>
@@ -109,6 +111,7 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 <script src="i18n.js"></script>
 <script src="parser.js"></script>
 <script src="categories.js"></script>
+<script src="help.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

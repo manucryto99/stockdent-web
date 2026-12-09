@@ -1,8 +1,8 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.12';
+const APP_VERSION = '2.13';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
-const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
+const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
@@ -594,6 +594,23 @@ function alertChart(h, days) {
     <p class="hint" style="margin:6px 0 0">${h.length < 2 ? 'L\'historique se remplit jour après jour : un point est enregistré chaque soir pour le cabinet.' : 'Flèches : évolution sur 7 jours. Un point est enregistré chaque soir pour le cabinet.'}</p>`;
 }
 
+/* ---------- Aide intégrée (bouton « ? ») ---------- */
+function showHelp(back) {
+  const H = (window.StockHelp || {})[LANG === 'en' ? 'en' : 'fr']; if (!H) return toast('Aide indisponible');
+  openSheet(`<div class="notr help"><h3>${H.title}</h3><p class="hint">${H.intro}</p>
+    ${H.sections.map(([t, items], i) => `<details${i === 0 ? ' open' : ''}><summary>${t}</summary><ul>${items.map(x => `<li>${x}</li>`).join('')}</ul></details>`).join('')}
+    <p class="hint" style="margin-top:14px">${H.contact} <a href="mailto:${SUPPORT_EMAIL}?subject=StockDent%20v${APP_VERSION}">${esc(SUPPORT_EMAIL)}</a></p>
+    <p class="hint"><a href="legal.html" target="_blank">${H.legal}</a> · v${APP_VERSION}</p>
+    <button class="btn block" id="hClose" style="margin-top:8px">${H.close}</button></div>`);
+  $('#hClose').onclick = () => {
+    closeSheet(); if (back) return back();
+    // Écrans obligatoires (connexion, choix du cabinet, essai terminé) : on y revient après l'aide
+    if (Store.isCloud() && !Store.session) showLogin();
+    else if (Store.isCloud() && !Store.clinic) showClinicSetup();
+    else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
+  };
+}
+
 /* ---------- Historique ---------- */
 function renderHistory() {
   const m = S.movements.slice(0, 300);
@@ -639,6 +656,12 @@ function renderSettings() {
   ${cloud && Store.session ? `<div class="card"><b>Mon compte</b><p class="hint">${esc(Store.session.user.email)}</p>
     ${Store.clinic ? '<button class="btn ghost block" id="cLeave">Quitter le cabinet</button>' : ''}
     <button class="btn danger block" style="margin-top:8px" id="cDel">Supprimer mon compte</button></div>` : ''}
+  <div class="card"><b>Aide et informations</b>
+    <div class="list" style="margin-top:6px">
+      <div class="item" id="sHelp" style="cursor:pointer"><span style="font-size:20px">❓</span><div class="grow"><div class="t">Mode d'emploi</div><div class="s">Comment fonctionne StockDent</div></div><span>›</span></div>
+      <a class="item" href="mailto:${SUPPORT_EMAIL}?subject=StockDent%20v${APP_VERSION}" style="text-decoration:none;color:inherit"><span style="font-size:20px">✉️</span><div class="grow"><div class="t">Nous contacter</div><div class="s">${esc(SUPPORT_EMAIL)}</div></div><span>›</span></a>
+      <a class="item" href="legal.html" target="_blank" style="text-decoration:none;color:inherit"><span style="font-size:20px">📄</span><div class="grow"><div class="t">Mentions légales</div><div class="s">Confidentialité et conditions d'utilisation</div></div><span>›</span></a>
+    </div></div>
   <div class="card"><b>Notifications</b>
     <p class="hint">Un résumé des alertes s'affiche une fois par jour à l'ouverture de l'appli.</p>
     <button class="btn ghost block" id="sNotif">${'Notification' in window && Notification.permission === 'granted' ? 'Notifications activées ✓' : 'Activer les notifications'}</button>
@@ -679,6 +702,7 @@ function renderSettings() {
   }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
+  $('#sHelp') && ($('#sHelp').onclick = () => showHelp());
   $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); Settings.set('localOnly', false); location.reload(); };
   $('#cTeam') && ($('#cTeam').onclick = () => safe(showTeam));
   $('#cLeave') && ($('#cLeave').onclick = () => safe(async () => {
@@ -1136,7 +1160,10 @@ function showLogin(mode = 'in') {
     <button class="btn block" style="margin-top:14px" id="lGo">${isNew ? 'Créer mon compte' : 'Se connecter'}</button>
     <button class="btn ghost block" style="margin-top:8px" id="lSwitch">${isNew ? 'J\'ai déjà un compte' : 'Créer un compte'}</button>
     ${!isNew ? '<button class="btn ghost block" style="margin-top:8px" id="lForgot">Mot de passe oublié ?</button>' : ''}
-    <button class="btn danger block" style="margin-top:8px" id="lLocal">Utiliser en local (sans partage)</button>`);
+    <button class="btn danger block" style="margin-top:8px" id="lLocal">Utiliser en local (sans partage)</button>
+    ${isNew ? '<p class="hint" style="margin-top:10px">En créant un compte, vous acceptez les <a href="legal.html#cgu" target="_blank">conditions d\'utilisation</a> et la <a href="legal.html#confidentialite" target="_blank">politique de confidentialité</a>.</p>' : ''}
+    <p class="hint" style="margin-top:10px;text-align:center"><a href="#" id="lHelp">Aide</a> · <a href="legal.html" target="_blank">Mentions légales</a> · <a href="mailto:${SUPPORT_EMAIL}">Contact</a></p>`);
+  $('#lHelp').onclick = ev => { ev.preventDefault(); showHelp(() => showLogin(mode)); };
   $('#lForgot') && ($('#lForgot').onclick = () => showForgot($('#lEmail').value.trim()));
   const creds = () => ({ email: $('#lEmail').value.trim(), password: $('#lPass').value });
   $('#lSwitch').onclick = () => showLogin(isNew ? 'in' : 'new');
@@ -1230,6 +1257,7 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   const lb = $('#langBtn'); if (lb) { lb.textContent = LANG === 'en' ? 'FR' : 'EN'; lb.title = LANG === 'en' ? 'Passer en français' : 'Switch to English'; lb.onclick = () => setLang(LANG === 'en' ? 'fr' : 'en'); }
   if (/type=signup/.test(location.hash)) setTimeout(() => { history.replaceState(null, '', location.pathname); toast('Adresse e-mail confirmée'); }, 1500);
   $('#appVer').textContent = 'v' + APP_VERSION;
+  const hb = $('#helpBtn'); if (hb) hb.onclick = () => showHelp();
   const spV = $('#spVer'); if (spV) spV.textContent = 'v' + APP_VERSION;
   const t0 = Date.now();
   const hideSplash = () => setTimeout(() => { const sp = $('#splash'); if (!sp) return; sp.classList.add('hide'); setTimeout(() => sp.remove(), 400); }, Math.max(0, 1300 - (Date.now() - t0)));

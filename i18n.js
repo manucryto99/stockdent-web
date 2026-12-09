@@ -69,6 +69,10 @@
     'Stock bas': 'Low stock', 'Historique indisponible': 'History unavailable',
     "L'historique se remplit jour après jour : un point est enregistré chaque soir pour le cabinet.": 'History builds up day by day: one point is saved every evening for the practice.',
     'Flèches : évolution sur 7 jours. Un point est enregistré chaque soir pour le cabinet.': 'Arrows: change over 7 days. One point is saved every evening for the practice.',
+    'Aide et informations': 'Help and information', "Mode d'emploi": 'User guide', 'Comment fonctionne StockDent': 'How StockDent works',
+    'Nous contacter': 'Contact us', 'Mentions légales': 'Legal notice', "Confidentialité et conditions d'utilisation": 'Privacy and terms of use',
+    'Aide': 'Help', 'Contact': 'Contact', 'En créant un compte, vous acceptez les': 'By creating an account, you accept the',
+    "conditions d'utilisation": 'terms of use', 'et la': 'and the', 'politique de confidentialité': 'privacy policy', 'Aide indisponible': 'Help unavailable',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock
@@ -297,15 +301,17 @@
     for (const a of ATTRS) { const v = el.getAttribute && el.getAttribute(a); if (v) { const n = tr(v); if (n !== v) el.setAttribute(a, n); } }
   }
   function walk(root) {
-    if (root.nodeType === 3) { const v = root.nodeValue, n = tr(v); if (n !== v) root.nodeValue = n; return; }
+    if (root.nodeType === 3) { if (root.parentElement?.closest('.notr')) return; const v = root.nodeValue, n = tr(v); if (n !== v) root.nodeValue = n; return; }
     if (root.nodeType !== 1 || root.nodeName === 'SCRIPT' || root.nodeName === 'STYLE') return;
+    if (root.closest && root.closest('.notr')) return;   // contenu déjà rédigé dans les deux langues (aide)
     trEl(root);
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
-      acceptNode: n => (n.nodeType === 1 && (n.nodeName === 'SCRIPT' || n.nodeName === 'STYLE' || n.nodeName === 'TEXTAREA' || n.nodeName === 'PRE')) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+      acceptNode: n => (n.nodeType === 1 && (n.nodeName === 'SCRIPT' || n.nodeName === 'STYLE' || n.nodeName === 'TEXTAREA' || n.nodeName === 'PRE' || n.classList.contains('notr'))) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
     });
     let n; while ((n = w.nextNode())) { if (n.nodeType === 3) { const v = n.nodeValue, t2 = tr(v); if (t2 !== v) n.nodeValue = t2; } else trEl(n); }
   }
   const mo = new MutationObserver(ms => { for (const m of ms) {
+    if (m.target.parentElement?.closest?.('.notr') || m.target.closest?.('.notr')) continue;
     if (m.type === 'characterData') { const v = m.target.nodeValue, n = tr(v); if (n !== v) m.target.nodeValue = n; }
     else if (m.type === 'attributes') trEl(m.target);
     else m.addedNodes.forEach(walk);
