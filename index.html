@@ -30,6 +30,8 @@ main{padding:0 14px calc(90px + env(safe-area-inset-bottom))}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:6}
 nav button{flex:1;border:0;background:none;color:var(--mute);padding:8px 0 7px;font-size:11px;display:flex;flex-direction:column;align-items:center;gap:2px;position:relative}
 nav button[hidden]{display:none}
+.sugg{font-size:11px;font-weight:600;color:var(--pri);margin-left:4px}.sugg[hidden]{display:none}
+select{width:100%;font:inherit;padding:11px 10px;border:1px solid var(--line);border-radius:10px;background:#fff;color:inherit}
 #splash{position:fixed;inset:0;z-index:100;background:#f4f7f7;display:flex;align-items:center;justify-content:center;transition:opacity .35s}
 #splash.hide{opacity:0;pointer-events:none}
 .sp-in{display:flex;flex-direction:column;align-items:center}
@@ -106,6 +108,7 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="i18n.js"></script>
 <script src="parser.js"></script>
+<script src="categories.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

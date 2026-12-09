@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.8';
+const APP_VERSION = '2.9';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -241,11 +241,19 @@ async function startScan() {
   const el = $('#reader'); if (!el) return;
   el.textContent = '';
   const F = Html5QrcodeSupportedFormats;
-  qr = new Html5Qrcode('reader', { verbose: false, useBarCodeDetectorIfSupported: true,
-    formatsToSupport: [F.DATA_MATRIX, F.QR_CODE, F.CODE_128, F.CODE_39, F.EAN_13, F.EAN_8, F.UPC_A, F.AZTEC] });
+  // Détecteur natif du téléphone (Android : bien plus fiable sur les codes-barres) quand il existe
+  qr = new Html5Qrcode('reader', { verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+    formatsToSupport: [F.DATA_MATRIX, F.QR_CODE, F.CODE_128, F.CODE_39, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODE_93, F.AZTEC] });
   try {
-    await qr.start({ facingMode: 'environment' }, { fps: 12, qrbox: (w, h) => { const s = Math.floor(Math.min(w, h) * 0.75); return { width: s, height: s }; } },
-      text => { if (navigator.vibrate) navigator.vibrate(60); stopScan().then(() => onScan(text)); }, () => { });
+    // Cadre large et peu haut : un code-barres long y tient entier, un DataMatrix aussi
+    const box = (w, h) => ({ width: Math.floor(w * 0.92), height: Math.floor(Math.min(h * 0.7, w * 0.62)) });
+    const hit = text => { if (navigator.vibrate) navigator.vibrate(60); stopScan().then(() => onScan(text)); };
+    try {
+      await qr.start({ facingMode: 'environment' }, { fps: 15, qrbox: box, disableFlip: true,
+        videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] } }, hit, () => { });
+    } catch (e1) { // caméra qui refuse la haute résolution : réglages standards
+      await qr.start({ facingMode: 'environment' }, { fps: 15, qrbox: box, disableFlip: true }, hit, () => { });
+    }
     scanning = true; Settings.set('camOk', true);
     const b = $('#camBtn'); if (b) b.textContent = 'Arrêter la caméra';
   } catch (e) { el.textContent = 'Caméra inaccessible : autorisez-la dans le navigateur.'; toast(String(e.message || e)); }
@@ -259,6 +267,7 @@ async function stopScan(user) {
 }
 function resumeScan() { scanTarget = 'main'; if (view === 'scan' && Settings.get('camOk')) startScan(); }
 
+let heldSecondary = null;
 async function onScan(text) {
   const c = StockParser.parseCode(text);
   if (scanTarget === 'secondary' && pending) {
@@ -267,7 +276,14 @@ async function onScan(text) {
     if (!c.lot && !c.expiry) toast('Aucun lot ni date trouvés dans ce code');
     return showScanSheet();
   }
-  if (c.secondaryOnly) { toast('Ce code ne contient que le lot / la date. Scannez d\'abord le code produit.'); return resumeScan(); }
+  if (c.secondaryOnly) {
+    // Étiquette HIBC à deux codes-barres : on mémorise lot / date et on attend le code produit
+    heldSecondary = { lot: c.lot, expiry: c.expiry, t: Date.now() };
+    toast(`Lot ${c.lot || '—'}${c.expiry ? ' · exp. ' + fmtDate(c.expiry) : ''} noté : scannez maintenant l'autre code-barres (code produit)`, 4000);
+    return resumeScan();
+  }
+  if (heldSecondary && Date.now() - heldSecondary.t < 120000 && c.type === 'HIBC' && !c.lot && !c.expiry) { c.lot = heldSecondary.lot; c.expiry = heldSecondary.expiry; }
+  heldSecondary = null;
   if (!c.key) { toast('Code illisible'); return resumeScan(); }
   const p = S.products.find(x => x.code === c.key) || null;
   const cat = !p ? catByCode(c.key) : null;
@@ -276,13 +292,42 @@ async function onScan(text) {
   else showScanSheet();
 }
 const catByCode = code => S.catalog.find(x => x.code === code);
+/* ---------- Catégories : liste clé + catégories du cabinet + suggestion automatique ---------- */
+function allCats() {
+  const own = [...S.products.map(x => x.category), ...Settings.get('customCats', [])].filter(Boolean);
+  return [...new Set([...(window.StockCats?.LIST || []), ...own])].sort((a, b) => a.localeCompare(b, 'fr'));
+}
+const suggestCat = (name, manu) => window.StockCats ? StockCats.suggest(name, manu) : null;
+function catSelect(id, value) {
+  const list = allCats(); if (value && !list.includes(value)) list.push(value);
+  return `<select id="${id}"><option value="">— Sans catégorie —</option>${list.map(c => `<option value="${esc(c)}"${c === value ? ' selected' : ''}>${esc(c)}</option>`).join('')}<option value="__new">➕ Nouvelle catégorie…</option></select>`;
+}
+// Gère l'option « Nouvelle catégorie » ; onPick(valeur) est appelé à chaque choix de l'utilisateur
+function wireCat(id, onPick) {
+  const el = $('#' + id); if (!el) return;
+  let prev = el.value;
+  el.onchange = () => {
+    if (el.value === '__new') {
+      const n = (prompt('Nom de la nouvelle catégorie') || '').trim().slice(0, 40);
+      if (!n) { el.value = prev; return; }
+      const cc = Settings.get('customCats', []); if (!cc.includes(n)) Settings.set('customCats', [...cc, n]);
+      el.outerHTML = catSelect(id, n); wireCat(id, onPick); onPick && onPick(n); return;
+    }
+    prev = el.value; onPick && onPick(el.value);
+  };
+}
+function setCatHint(id, auto) { const h = $('#' + id + 'Hint'); if (h) h.hidden = !auto; }
 const catalogSize = () => Store.isCloud() ? Store.catalogCount : S.catalog.length;
 function setLookup(c, info) {
   if (!pending || pending.c !== c) return;
   pending.lookup = info;
   const inp = $('#pName');
   if (info.name && inp && !inp.value) { inp.value = info.name; pending.name = info.name; }
-  const ic = $('#pCat'); if (info.category && ic && !ic.value) { ic.value = info.category; pending.cat = info.category; }
+  const ic = $('#pCat');
+  if (!pending.cat || pending.catAuto) {
+    const sug = info.category || (info.name ? suggestCat(info.name, info.manufacturer) : null);
+    if (sug) { pending.cat = sug; pending.catAuto = !info.category; if (ic) { ic.outerHTML = catSelect('pCat', sug); wireCat('pCat', v => { pending.cat = v; pending.catAuto = false; setCatHint('pCat', false); }); } setCatHint('pCat', pending.catAuto); }
+  }
   setLookupHint(info);
 }
 function lookupText(L) {
@@ -348,7 +393,7 @@ function showScanSheet() {
     ${!p ? (isIn ? `
       <label>Nom du produit</label><input id="pName" value="${esc(P.name)}" placeholder="ex. Composite A2 seringue 4 g">
       <div class="hint${!P.lookup || ['searching', 'shared', 'official'].includes(P.lookup.state) ? ' busy' : ''}" id="lookupHint">${P.lookup ? lookupText(P.lookup) : ''}</div>
-      <div class="row"><div style="flex:2"><label>Catégorie</label><input id="pCat" list="cats" value="${esc(P.cat || '')}" placeholder="ex. Restauration"></div>
+      <div class="row"><div style="flex:2"><label>Catégorie <span class="sugg" id="pCatHint"${P.catAuto ? '' : ' hidden'}>✨ suggérée</span></label>${catSelect('pCat', P.cat || '')}</div>
       <div style="flex:1"><label>Alerte si ≤</label><input id="pMin" type="number" min="0" value="${P.min ?? 1}"></div></div>`
       : `<div class="card" style="background:var(--redbg);color:var(--red)">Produit inconnu dans le stock : impossible de le sortir. Passez en « Entrée » pour l'enregistrer.</div>`) : ''}
     ${isIn ? `<div class="row"><div style="flex:1"><label>Lot</label><input id="pLot" value="${esc(P.lot || '')}"></div>
@@ -360,10 +405,17 @@ function showScanSheet() {
       ${p ? `<span class="hint">En stock : <b>${totalOf(p.id)}</b></span>` : ''}</div>` : ''}
     <div class="row" style="margin-top:16px"><button class="btn ghost" style="flex:1" id="cancel">Annuler</button>
     ${p || isIn ? `<button class="btn" style="flex:2" id="ok">${isIn ? 'Ajouter au stock' : 'Retirer du stock'}</button>` : ''}</div>
-    <datalist id="cats">${[...new Set(S.products.map(x => x.category).filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>`);
+`);
+  wireCat('pCat', v => { P.cat = v; P.catAuto = false; setCatHint('pCat', false); });
+  // Nom saisi à la main : suggestion de catégorie tant que l'utilisateur n'en a pas choisi une
+  $('#pName') && ($('#pName').oninput = () => {
+    if (P.cat && !P.catAuto) return;
+    const sug = suggestCat($('#pName').value, P.lookup?.manufacturer);
+    if (sug !== (P.cat || null)) { P.cat = sug || ''; P.catAuto = !!sug; $('#pCat').outerHTML = catSelect('pCat', P.cat); wireCat('pCat', v => { P.cat = v; P.catAuto = false; setCatHint('pCat', false); }); setCatHint('pCat', P.catAuto); }
+  });
   const keep = () => {
     const g = id => $(id) && $(id).value;
-    if ($('#pName')) P.name = g('#pName'); if ($('#pCat')) P.cat = g('#pCat'); if ($('#pMin')) P.min = +g('#pMin');
+    if ($('#pName')) P.name = g('#pName'); if ($('#pCat')) P.cat = g('#pCat') === '__new' ? '' : g('#pCat'); if ($('#pMin')) P.min = +g('#pMin');
     if ($('#pLot')) P.lot = g('#pLot').trim(); if ($('#pExp')) P.expiry = g('#pExp'); if ($('#pQty')) P.qty = Math.max(1, +g('#pQty') || 1);
   };
   document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => { keep(); P.mode = b.dataset.m; showScanSheet(); });
@@ -400,9 +452,11 @@ function renderStock() {
   const groups = {};
   for (const p of items) (groups[p.category || 'Sans catégorie'] ||= []).push(p);
   const keys = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'fr'));
+  const uncat = S.products.filter(p => !p.category).length;
   $('#view').innerHTML = `
     <div class="row"><input id="q" placeholder="Rechercher…" value="${esc(stockQuery)}"><button class="btn" id="add">＋</button></div>
     <div class="seg" style="margin-top:8px"><button class="${stockFilter === 'all' ? 'on in' : ''}" data-f="all">Tout (${S.products.length})</button><button class="${stockFilter === 'alert' ? 'on out' : ''}" data-f="alert">À surveiller</button></div>
+    ${uncat ? `<button class="btn ghost block" id="autoCat" style="margin-top:8px">🏷️ Classer automatiquement (${uncat} sans catégorie)</button>` : ''}
     ${keys.length ? keys.map(k => `<h2>${esc(k)}</h2><div class="card list" style="padding:2px 12px">${groups[k].sort((a, b) => a.name.localeCompare(b.name, 'fr')).map(p => {
       const [c, lbl] = productStatus(p), next = lotsOf(p.id).find(l => l.expiry);
       return `<div class="item" data-id="${p.id}"><span class="dot ${c}"></span><div class="grow"><div class="t">${esc(p.name)}</div>
@@ -412,6 +466,14 @@ function renderStock() {
   document.querySelectorAll('#view .seg button').forEach(b => b.onclick = () => { stockFilter = b.dataset.f; renderStock(); });
   document.querySelectorAll('#view .item').forEach(el => el.onclick = () => showProduct(el.dataset.id));
   $('#add').onclick = () => showProduct(null);
+  $('#autoCat') && ($('#autoCat').onclick = () => safe(async () => {
+    const todo = S.products.filter(p => !p.category).map(p => [p, suggestCat(p.name)]).filter(x => x[1]);
+    const left = uncat - todo.length;
+    if (!todo.length) return toast('Aucune catégorie évidente : choisissez-la dans la fiche du produit', 3500);
+    if (!confirm(`${todo.length} produit(s) peuvent être classés automatiquement${left ? ` (${left} resteront à classer à la main)` : ''}. Continuer ?`)) return;
+    for (const [p, c] of todo) await Store.put('products', { ...p, category: c });
+    renderStock(); toast(`${todo.length} produit(s) classé(s)`);
+  }));
 }
 function showProduct(id) {
   const p = id ? prodById(id) : { id: uuid(), code: null, name: '', category: null, min_qty: 1, _new: true };
@@ -419,7 +481,7 @@ function showProduct(id) {
   openSheet(`
     <h3>${p._new ? 'Nouveau produit' : esc(p.name)}</h3>${p.code ? `<div class="code">${esc(p.code)}</div>` : ''}
     <label>Nom</label><input id="eName" value="${esc(p.name)}">
-    <div class="row"><div style="flex:2"><label>Catégorie</label><input id="eCat" list="cats2" value="${esc(p.category || '')}"></div>
+    <div class="row"><div style="flex:2"><label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}</div>
     <div style="flex:1"><label>Alerte si ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div></div>
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
     ${!p._new ? `<h2 style="margin-left:0">Lots en stock · total ${totalOf(p.id)}</h2>
@@ -428,7 +490,16 @@ function showProduct(id) {
     <div class="card" style="margin-top:12px"><b>Ajouter des exemplaires</b>
       <div class="row"><div style="flex:1"><label>Lot</label><input id="nLot"></div><div style="flex:1"><label>Péremption</label><input id="nExp" type="date"></div><div style="width:70px"><label>Qté</label><input id="nQty" type="number" min="0" value="${p._new ? 1 : 0}"></div></div></div>
     <div class="row" style="margin-top:14px">${!p._new ? '<button class="btn danger" id="del">Supprimer</button>' : ''}<button class="btn ghost" style="flex:1" id="cl">Fermer</button><button class="btn" style="flex:1" id="sv">Enregistrer</button></div>
-    <datalist id="cats2">${[...new Set(S.products.map(x => x.category).filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>`);
+`);
+  let eAuto = false;
+  wireCat('eCat', () => { eAuto = false; setCatHint('eCat', false); });
+  const eSuggest = () => {
+    if ($('#eCat').value && !eAuto) return;
+    const sug = suggestCat($('#eName').value);
+    if (sug && sug !== $('#eCat').value) { $('#eCat').outerHTML = catSelect('eCat', sug); wireCat('eCat', () => { eAuto = false; setCatHint('eCat', false); }); }
+    eAuto = !!sug; setCatHint('eCat', eAuto);
+  };
+  $('#eName').oninput = eSuggest; if (!p.category) eSuggest();
   $('#cl').onclick = closeSheet;
   document.querySelectorAll('#sheet .lotline').forEach(row => row.querySelectorAll('.mini').forEach(b => b.onclick = () => safe(async () => {
     const l = S.lots.find(x => x.id === row.dataset.l);
@@ -445,7 +516,7 @@ function showProduct(id) {
     const code = $('#eCode') ? $('#eCode').value.trim() : p.code;
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: $('#eCat').value.trim() || null, min_qty: Math.max(0, +$('#eMin').value || 0), created_at: p.created_at || new Date().toISOString() };
+    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
