@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.10';
+const APP_VERSION = '2.11';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = '';          // adresse de contact affichée aux cabinets (à renseigner)
 const $ = (s, r = document) => r.querySelector(s);
@@ -540,6 +540,20 @@ function renderAlerts() {
     block('Stock bas / à commander', a.low, x => line(x.tot ? 'amb' : 'red', x.p.name, x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock', `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id))
   ].join('') + `<button class="btn ghost block" id="shop" style="margin-top:12px">Copier la liste à commander</button>`
     : '<div class="empty">✅ Aucune alerte.<br>Rien de périmé et aucun stock bas.</div>';
+  if (Store.isCloud() && Store.session && Store.clinic) {
+    $('#view').insertAdjacentHTML('beforeend', `<h2>Évolution des alertes</h2><div class="card" style="padding:10px 12px">
+      <div class="seg small" id="ahRange" style="margin:0 0 8px"><button data-r="30" class="u on">30 jours</button><button data-r="90" class="u">90 jours</button></div>
+      <div id="ahChart"><p class="hint"><span class="spin">⏳</span> <span>Chargement…</span></p></div></div>`);
+    const load = r => safe(async () => {
+      document.querySelectorAll('#ahRange button').forEach(b => b.classList.toggle('on', b.dataset.r === String(r)));
+      try { await Store.sb.rpc('record_my_alerts'); } catch { }
+      const { data, error } = await Store.sb.rpc('my_alert_history', { p_days: r });
+      const box = $('#ahChart'); if (!box || view !== 'alerts') return;
+      box.innerHTML = error || !Array.isArray(data) ? '<p class="hint">Historique indisponible</p>' : alertChart(data, r);
+    });
+    document.querySelectorAll('#ahRange button').forEach(b => b.onclick = () => load(+b.dataset.r));
+    load(30);
+  }
   document.querySelectorAll('#view .item').forEach(el => el.onclick = () => showProduct(el.dataset.id));
   $('#shop') && ($('#shop').onclick = async () => {
     const txt = 'À commander :\n' + a.low.map(x => `- ${x.p.name} (reste ${x.tot})`).join('\n') +
@@ -547,6 +561,30 @@ function renderAlerts() {
     const txtL = txt.split('\n').map(tr).join('\n');
     try { await navigator.clipboard.writeText(txtL); toast('Liste copiée'); } catch { prompt('Copiez la liste :', txtL); }
   });
+}
+
+/* ---------- Graphique d'évolution des alertes (un point par jour, enregistré côté serveur) ---------- */
+function alertChart(h, days) {
+  const S3 = [['expired', 'Périmés', 'var(--red)'], ['soon', 'Bientôt périmés', 'var(--amb)'], ['low', 'Stock bas', 'var(--pri)']];
+  const W = 340, H = 140, top = 12, bot = 20, left = 22, right = 8;
+  const end = new Date(todayISO() + 'T12:00:00'), start = new Date(end - (days - 1) * 864e5);
+  const x = d => left + (W - left - right) * ((new Date(d + 'T12:00:00') - start) / ((days - 1) * 864e5));
+  const max = Math.max(1, ...h.flatMap(r => S3.map(k => r[k[0]])));
+  const y = v => top + (H - top - bot) * (1 - v / max);
+  const step = max <= 4 ? 1 : Math.ceil(max / 4);
+  let grid = ''; for (let v = 0; v <= max; v += step) grid += `<line x1="${left}" x2="${W - right}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="${v ? .5 : 1}"/><text x="${left - 4}" y="${y(v) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${v}</text>`;
+  const lines = S3.map(([k, , col]) => {
+    const pts = h.map(r => `${x(r.d).toFixed(1)},${y(r[k]).toFixed(1)}`);
+    return (h.length > 1 ? `<polyline points="${pts.join(' ')}" fill="none" stroke="${col}" stroke-width="2" stroke-linejoin="round"/>` : '') +
+      h.map(r => `<circle cx="${x(r.d).toFixed(1)}" cy="${y(r[k]).toFixed(1)}" r="${h.length > 20 ? 1.6 : 2.6}" fill="${col}"><title>${fmtDate(r.d)} : ${r[k]}</title></circle>`).join('');
+  }).join('');
+  const lab = d => d.toLocaleDateString(LOC(), { day: 'numeric', month: 'short' });
+  const xl = `<text x="${left}" y="${H - 5}" font-size="9" fill="var(--mute)">${lab(start)}</text><text x="${W - right}" y="${H - 5}" font-size="9" text-anchor="end" fill="var(--mute)">${lab(end)}</text>`;
+  const last = h[h.length - 1] || {}, ref = h.find(r => r.d >= new Date(end - 7 * 864e5).toISOString().slice(0, 10)) || h[0] || {};
+  const trend = k => { const dv = (last[k] ?? 0) - (ref[k] ?? 0); return h.length < 2 || !dv ? '' : dv > 0 ? ` <span style="color:var(--red)">▲${dv}</span>` : ` <span style="color:var(--pri)">▼${-dv}</span>`; };
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Évolution des alertes">${grid}${lines}${xl}</svg>
+    <div class="row" style="gap:12px;font-size:13px;margin-top:4px;flex-wrap:wrap">${S3.map(([k, n, col]) => `<span><span class="dot" style="display:inline-block;background:${col}"></span> <span>${n}</span> : <b>${last[k] ?? 0}</b>${trend(k)}</span>`).join('')}</div>
+    <p class="hint" style="margin:6px 0 0">${h.length < 2 ? 'L\'historique se remplit jour après jour : un point est enregistré chaque soir pour le cabinet.' : 'Flèches : évolution sur 7 jours. Un point est enregistré chaque soir pour le cabinet.'}</p>`;
 }
 
 /* ---------- Historique ---------- */

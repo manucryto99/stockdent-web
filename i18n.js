@@ -65,6 +65,10 @@
     'Prothèse & CFAO': 'Prosthetics & CAD/CAM', 'Radiologie': 'Radiology', '— Sans catégorie —': '— No category —', '➕ Nouvelle catégorie…': '➕ New category…',
     'Nom de la nouvelle catégorie': 'New category name', '✨ suggérée': '✨ suggested',
     'Aucune catégorie évidente : choisissez-la dans la fiche du produit': 'No obvious category: pick it in the product sheet',
+    'Évolution des alertes': 'Alert trends', '30 jours': '30 days', '90 jours': '90 days', 'Périmés': 'Expired', 'Bientôt périmés': 'Expiring soon',
+    'Stock bas': 'Low stock', 'Historique indisponible': 'History unavailable',
+    "L'historique se remplit jour après jour : un point est enregistré chaque soir pour le cabinet.": 'History builds up day by day: one point is saved every evening for the practice.',
+    'Flèches : évolution sur 7 jours. Un point est enregistré chaque soir pour le cabinet.': 'Arrows: change over 7 days. One point is saved every evening for the practice.',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock
