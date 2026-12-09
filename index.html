@@ -33,10 +33,10 @@ nav button[hidden]{display:none}
 #splash{position:fixed;inset:0;z-index:100;background:#f4f7f7;display:flex;align-items:center;justify-content:center;transition:opacity .35s}
 #splash.hide{opacity:0;pointer-events:none}
 .sp-in{display:flex;flex-direction:column;align-items:center}
-.sp-name{font-size:34px;font-weight:800;color:#0f766e;letter-spacing:.5px;margin-bottom:18px}
-.sp-logo{position:relative}.sp-logo img{width:150px;height:150px;display:block}
-.sp-ver{position:absolute;right:-6px;bottom:-22px;font-size:13px;font-weight:600;color:#64748b}
-.sp-load{display:flex;gap:6px;margin-top:44px}.sp-load i{width:8px;height:8px;border-radius:50%;background:#0f766e;opacity:.25;animation:spd 1s infinite}
+.sp-name{font-size:46px;font-weight:800;color:#0f766e;letter-spacing:.5px;margin-bottom:24px}
+.sp-logo{position:relative}.sp-logo img{width:min(62vw,260px);height:min(62vw,260px);display:block}
+.sp-ver{position:absolute;right:-4px;bottom:-28px;font-size:17px;font-weight:600;color:#64748b}
+.sp-load{display:flex;gap:6px;margin-top:56px}.sp-load i{width:10px;height:10px;border-radius:50%;background:#0f766e;opacity:.25;animation:spd 1s infinite}
 .sp-load i:nth-child(2){animation-delay:.15s}.sp-load i:nth-child(3){animation-delay:.3s}@keyframes spd{40%{opacity:1}}
 nav button svg{width:24px;height:24px}
 nav button.on{color:var(--pri);font-weight:600}
