@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.19';
+const APP_VERSION = '2.20';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -1114,6 +1114,8 @@ async function renderAdmin() {
     <div class="card" style="padding:10px 12px"><div class="seg small" id="gUnit" style="margin:0 0 8px"><button data-u="day" class="u">Jours</button><button data-u="week" class="u on">Semaines</button><button data-u="month" class="u">Mois</button></div><div id="gChart"><p class="hint"><span class="spin">⏳</span> <span>Chargement…</span></p></div></div>
     ${sh ? `<h2 style="margin-left:0">Base commune</h2><div class="row" style="flex-wrap:wrap;gap:0;margin:0 -4px">${tile(sh.total ?? sh.codes, 'produits connus')}${tile(sh.contributions, 'saisies des cabinets')}${sh.official != null ? tile(sh.official, 'noms officiels mémorisés') : ''}</div>
     <button class="btn ghost block" id="aNames" style="margin-bottom:8px">✏️ Corriger le nom d'un produit</button>` : ''}
+    <h2 style="margin-left:0">Recherche de prix en ligne</h2>
+    <div class="card" id="aQuota" style="padding:10px 12px"><p class="hint" style="margin:0"><span class="spin">⏳</span> <span>Chargement…</span></p></div>
     <div class="card" style="background:var(--okbg);color:var(--ok)"><b>Revenu mensuel : ${(d.clinics_paid * PRICE_CLINIC).toLocaleString(LOC())} €</b><div style="font-size:13px">${d.clinics_paid} cabinet(s) payant(s) × ${PRICE_CLINIC} € · potentiel si tous les essais convertissent : ${((d.clinics_paid + d.clinics_trial) * PRICE_CLINIC).toLocaleString(LOC())} € (hors commission Google)</div></div>
     <h2 style="margin-left:0">Cabinets (${d.clinics})</h2>
     <div class="card list" style="padding:2px 12px">${d.clinic_list.map(c => `<div class="item" style="flex-wrap:wrap" data-c="${c.id}"><div class="grow"><div class="t">${esc(c.name)}</div>
@@ -1134,6 +1136,7 @@ async function renderAdmin() {
   });
   document.querySelectorAll('#gUnit button').forEach(b => b.onclick = () => loadGrowth(b.dataset.u));
   loadGrowth('week');
+  safe(loadQuota);
   document.querySelectorAll('#view .aAct').forEach(sel => sel.onchange = () => safe(async () => {
     const a = sel.value; if (!a) return;
     const name = sel.closest('.item').querySelector('.t').textContent;
@@ -1146,6 +1149,30 @@ async function renderAdmin() {
     const rows = [(LANG === 'en' ? ['Account', 'Created', 'Last sign-in', 'Practice', 'Role'] : ['Compte', 'Créé le', 'Dernière connexion', 'Cabinet', 'Rôle'])].concat(d.user_list.map(u => [u.email, fmt(u.created_at), fmt(u.last_sign_in_at), u.clinic || '', u.role || '']));
     download('stockdent-comptes-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
   };
+}
+
+/* ---------- Quotas des services de recherche de prix (Serper, Tavily) ---------- */
+const SERPER_FREE = 2500;
+async function loadQuota() {
+  const box = () => $('#aQuota');
+  const { data: q, error } = await Store.sb.functions.invoke('price-web?usage=1', { body: {} });
+  if (!box()) return;
+  if (error || !q || q.error) { box().innerHTML = '<p class="hint" style="margin:0">Quotas indisponibles pour le moment</p>'; return; }
+  const n = v => Math.max(0, Math.round(v)).toLocaleString(LOC());
+  const gauge = (left, total) => { const pc = total ? Math.max(0, Math.min(100, left / total * 100)) : 0, col = pc < 10 ? 'var(--red)' : pc < 25 ? 'var(--amb)' : 'var(--ok)';
+    return `<div style="height:8px;border-radius:4px;background:var(--line);margin:6px 0 4px;overflow:hidden"><div style="height:100%;width:${pc}%;background:${col}"></div></div>`; };
+  const s = q.serper || {}, t = q.tavily || {};
+  // Serper : solde renvoyé par Serper si disponible, sinon estimation depuis notre compteur (2 500 requêtes gratuites, non renouvelées)
+  const sLive = s.balance != null, sLeft = sLive ? s.balance : SERPER_FREE - (s.used_total || 0), sTot = sLive ? Math.max(s.balance + (s.used_total || 0), SERPER_FREE) : SERPER_FREE;
+  const tLive = t.used != null && t.limit != null, tLeft = tLive ? t.limit - t.used : 1000 - (t.used_month || 0), tTot = tLive ? t.limit : 1000;
+  const warn = (left, tot) => left <= 0 ? ' <span class="tag red">épuisé</span>' : left / tot < 0.1 ? ' <span class="tag red">presque épuisé</span>' : left / tot < 0.25 ? ' <span class="tag amb">à surveiller</span>' : '';
+  const block = (title, key, left, tot, live, sub) => !key ? `<div style="margin-bottom:10px"><b>${title}</b> <span class="tag amb">clé absente</span></div>` :
+    `<div style="margin-bottom:12px"><div class="row" style="justify-content:space-between"><b>${title}</b><span style="white-space:nowrap"><b>${n(left)}</b> / ${n(tot)} <span>restantes</span>${warn(left, tot)}</span></div>${gauge(left, tot)}
+      <div class="hint">${live ? '' : '≈ <span>estimation</span> · '}${sub}</div></div>`;
+  box().innerHTML =
+    block('Serper', s.key, sLeft, sTot, sLive, `<span>Google Shopping</span> · <span>stock unique non renouvelé</span> · <span>aujourd'hui</span> : ${n(s.used_today || 0)} · <span>ce mois</span> : ${n(s.used_month || 0)}`) +
+    block('Tavily', t.key, tLeft, tTot, tLive, `<span>recherche web de secours</span> · <span>quota mensuel</span>${t.plan ? ' (' + esc(t.plan) + ')' : ''} · <span>aujourd'hui</span> : ${n(t.used_today || 0)}`) +
+    `<div class="hint">${n(q.cache?.found || 0)} <span>prix trouvés</span> / ${n(q.cache?.codes || 0)} <span>produits recherchés (mis en cache 90 jours, partagés entre cabinets)</span></div>`;
 }
 
 /* ---------- Graphique des créations de comptes et de cabinets ---------- */
