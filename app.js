@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.18';
+const APP_VERSION = '2.19';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -172,7 +172,7 @@ function showPriceFill(fromStart) {
 // Ne remplace jamais un prix saisi à la main ; met à jour les prix automatiques s'ils ont changé.
 async function autoPrices(verbose) {
   if (!Store.isCloud() || !Store.session || !Store.clinic || Store.clinic.access === 'expired') return 0;
-  const cand = S.products.filter(p => p.code && (priceOf(p) == null || ['catalogue', 'reference'].includes(p.price_source)));
+  const cand = S.products.filter(p => p.code && (priceOf(p) == null || ['catalogue', 'reference', 'web'].includes(p.price_source)));
   if (!cand.length) { if (verbose) toast('Aucun prix à récupérer'); return 0; }
   const { data, error } = await Store.sb.rpc('ref_prices', { p_codes: [...new Set(cand.map(p => p.code))] });
   if (error || !Array.isArray(data)) { if (verbose) toast('Récupération des prix impossible pour le moment'); return 0; }
@@ -183,12 +183,44 @@ async function autoPrices(verbose) {
     if (priceOf(p) === pr && p.price_source === r.source) continue;
     await Store.put('products', { ...p, unit_price: pr, price_source: r.source }); n++;
   }
+  // Sinon : prix indicatif trouvé en ligne (Google Shopping / web) pour les produits encore sans prix
+  const rest = S.products.filter(p => p.code && priceOf(p) == null && !by.has(p.code));
+  const w = rest.length ? await webPrices(rest, verbose ? 25 : 10, !verbose) : 0;
+  n += w;
   if (n && ['stock', 'alerts'].includes(view) && !$('#sheetBg').classList.contains('open')) render();
   if (n) toast(`${n} prix récupéré${n > 1 ? 's' : ''} automatiquement`, 3000);
-  else if (verbose) toast('Aucun nouveau prix trouvé pour vos produits', 3500);
+  else if (verbose) toast(webState === 'no_key' ? 'Aucun nouveau prix trouvé (recherche en ligne pas encore activée)' : 'Aucun nouveau prix trouvé pour vos produits', 3500);
   return n;
 }
-const priceSrcText = p => ({ catalogue: 'Prix récupéré du catalogue fournisseur importé', reference: 'Prix de référence : médiane constatée dans plusieurs cabinets (estimation)' })[p.price_source] || '';
+// Recherche de prix en ligne (fonction price-web). Les résultats sont mis en cache côté serveur ;
+// côté appareil, on ne relance pas automatiquement un produit déjà cherché depuis moins de 7 jours.
+let webState = null;
+async function webQuery(items) {
+  const { data, error } = await Store.sb.functions.invoke('price-web', { body: { items } });
+  if (error || !data) return null;
+  if (data.error === 'no_key') { webState = 'no_key'; return null; }
+  webState = 'ok'; return data.results || [];
+}
+async function webPrices(list, max, throttle) {
+  if (webState === 'no_key') return 0;
+  const tried = Settings.get('webTried', {}), now = Date.now();
+  const todo = list.filter(p => !throttle || !tried[p.code] || now - tried[p.code] > 7 * 864e5).slice(0, max);
+  if (!todo.length) return 0;
+  const res = await webQuery(todo.map(p => ({ code: p.code, name: p.name })));
+  if (!res) return 0;
+  for (const p of todo) tried[p.code] = now;
+  Settings.set('webTried', tried);
+  const by = new Map(res.map(r => [r.code, r])); let n = 0;
+  for (const p of todo) {
+    const r = by.get(p.code), cur = prodById(p.id);
+    if (!r || r.price == null || !cur || (priceOf(cur) != null && cur.price_source !== 'web')) continue;
+    await Store.put('products', { ...cur, unit_price: Math.round(r.price * 100) / 100, price_source: 'web' }); n++;
+  }
+  return n;
+}
+const offersHtml = offers => (offers || []).length ? `<div class="list" style="margin-top:6px">${offers.map(o => `<a class="item" style="gap:8px;text-decoration:none;color:inherit" href="${esc(o.url || '#')}" target="_blank" rel="noopener"><div class="grow" style="min-width:0"><div class="t notr" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(o.title || '')}</div><div class="s notr">${esc(o.seller || '')}</div></div><b>${eur(o.price)}</b></a>`).join('')}</div>` : '';
+const priceSrcText = p => ({ catalogue: 'Prix récupéré du catalogue fournisseur importé', reference: 'Prix de référence : médiane constatée dans plusieurs cabinets (estimation)', web: 'Prix web indicatif : médiane des offres trouvées en ligne (à vérifier)' })[p.price_source] || '';
+const autoHint = src => ({ catalogue: '🔄 catalogue fournisseur', reference: '🔄 prix de référence', web: '🔎 prix web indicatif' })[src] || '';
 function productStatus(p) {
   const t = todayISO(), wd = warnDays(), ls = lotsOf(p.id), tot = totalOf(p.id);
   if (ls.some(l => l.expiry && l.expiry < t)) return ['red', 'Périmé'];
@@ -369,10 +401,18 @@ async function onScan(text) {
   else if (!pending.cat && pending.name) { const sug = suggestCat(pending.name); if (sug) { pending.cat = sug; pending.catAuto = true; } }
   if (!p && Store.isCloud() && Store.session) {
     const mine = pending, code = c.key;
-    Store.sb.rpc('ref_prices', { p_codes: [code] }).then(({ data }) => {
-      const r = Array.isArray(data) && data[0]; if (!r || pending !== mine || mine.price != null) return;
-      mine.price = mine.autoPrice = Math.round(+r.price * 100) / 100; mine.autoSrc = r.source;
-      const el = $('#pPrice'); if (el && !el.value) { el.value = String(mine.price).replace('.', LANG === 'en' ? '.' : ','); const h = $('#pPriceHint'); if (h) { h.hidden = false; h.textContent = r.source === 'catalogue' ? '🔄 catalogue fournisseur' : '🔄 prix de référence'; } }
+    const fill = (price, src) => {
+      if (pending !== mine || mine.price != null) return;
+      mine.price = mine.autoPrice = Math.round(+price * 100) / 100; mine.autoSrc = src;
+      const el = $('#pPrice'); if (el && !el.value) { el.value = String(mine.price).replace('.', LANG === 'en' ? '.' : ','); const h = $('#pPriceHint'); if (h) { h.hidden = false; h.textContent = autoHint(src); } }
+    };
+    Store.sb.rpc('ref_prices', { p_codes: [code] }).then(async ({ data }) => {
+      const r = Array.isArray(data) && data[0]; if (r) return fill(r.price, r.source);
+      if (webState === 'no_key' || scanMode !== 'in') return;
+      await new Promise(ok => setTimeout(ok, 2500));          // laisse le temps au nom officiel d'arriver
+      if (pending !== mine || mine.price != null) return;
+      const res = await webQuery([{ code, name: mine.name || mine.lookup?.name || '' }]);
+      const w = res && res[0]; if (w && w.price != null) fill(w.price, 'web');
     }).catch(() => { });
   }
   if (!p && scanMode === 'in') { pending.lookup = cat ? { state: 'found', name: cat.name, source: 'catalogue' } : { state: 'searching' }; showScanSheet(); lookupName(c); }
@@ -492,7 +532,7 @@ function showScanSheet() {
     ${p || isIn ? `<label>Quantité</label>
     <div class="stepper"><button id="qm">−</button><input id="pQty" type="number" min="1" value="${P.qty}"><button id="qp">+</button>
       ${p ? `<span class="hint">En stock : <b>${totalOf(p.id)}</b></span>` : ''}</div>` : ''}
-    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif) <span class="sugg" id="pPriceHint"${P.autoSrc && P.price === P.autoPrice ? '' : ' hidden'}>${P.autoSrc === 'catalogue' ? '🔄 catalogue fournisseur' : '🔄 prix de référence'}</span></label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
+    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif) <span class="sugg" id="pPriceHint"${P.autoSrc && P.price === P.autoPrice ? '' : ' hidden'}>${autoHint(P.autoSrc)}</span></label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
     <div class="row" style="margin-top:16px"><button class="btn ghost" style="flex:1" id="cancel">Annuler</button>
     ${p || isIn ? `<button class="btn" style="flex:2" id="ok">${isIn ? 'Ajouter au stock' : 'Retirer du stock'}</button>` : ''}</div>
 `);
@@ -608,7 +648,8 @@ function showProduct(id) {
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
     <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
       <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
-    ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>🔄 ${priceSrcText(p)}</span>` : ''}</div>` : ''}
+    ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>${p.price_source === 'web' ? '🔎' : '🔄'} ${priceSrcText(p)}</span>` : ''}</div>` : ''}
+    ${!p._new && p.code && Store.isCloud() && Store.session ? '<button class="btn ghost block" id="eWeb" style="margin-top:8px">🔎 Chercher le prix en ligne</button><div id="eWebRes"></div>' : ''}
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
     ${!p._new ? `<h2 style="margin-left:0">Lots en stock · total ${totalOf(p.id)}</h2>
     ${ls.length ? ls.map(l => `<div class="lotline" data-l="${l.id}"><div class="grow"><b>Lot ${esc(l.lot || '—')}</b><div class="hint">exp. ${fmtDate(l.expiry)}${l.expiry ? ` (${daysUntil(l.expiry) < 0 ? 'périmé' : 'J-' + daysUntil(l.expiry)})` : ''}</div></div>
@@ -627,6 +668,21 @@ function showProduct(id) {
   };
   $('#eName').oninput = eSuggest; if (!p.category) eSuggest();
   $('#cl').onclick = closeSheet;
+  let eWebPrice = null;
+  $('#eWeb') && ($('#eWeb').onclick = () => safe(async () => {
+    const b = $('#eWeb'); b.disabled = true; b.innerHTML = '<span class="spin">⏳</span> <span>Recherche en ligne…</span>';
+    const res = await webQuery([{ code: p.code, name: $('#eName').value.trim() || p.name }]);
+    b.disabled = false; b.textContent = '🔎 Chercher le prix en ligne';
+    const box = $('#eWebRes'); if (!box) return;
+    if (!res) { box.innerHTML = `<p class="hint">${webState === 'no_key' ? 'La recherche de prix en ligne n\'est pas encore activée.' : 'Recherche impossible pour le moment.'}</p>`; return; }
+    const r = res[0];
+    if (!r || r.price == null) { box.innerHTML = '<p class="hint">Aucun prix trouvé en ligne pour ce produit.</p>'; return; }
+    const manual = priceOf(p) != null && p.price_source === 'manuel';
+    box.innerHTML = `<p class="hint" style="margin-top:8px">🔎 <span>Prix web indicatif</span> : <b>${eur(r.price)}</b> (<span>médiane de</span> ${r.offers.length} <span>${r.offers.length > 1 ? 'offres' : 'offre'}</span>)${manual ? ' · <a href="#" id="eWebUse">Utiliser ce prix</a>' : ''}</p>${offersHtml(r.offers)}`;
+    const use = () => { eWebPrice = Math.round(r.price * 100) / 100; $('#ePrice').value = String(eWebPrice).replace('.', LANG === 'en' ? '.' : ','); };
+    if (!manual) use();
+    $('#eWebUse') && ($('#eWebUse').onclick = e => { e.preventDefault(); use(); });
+  }));
   document.querySelectorAll('#sheet .lotline').forEach(row => row.querySelectorAll('.mini').forEach(b => b.onclick = () => safe(async () => {
     const l = S.lots.find(x => x.id === row.dataset.l);
     if (b.dataset.a === '+') await stockIn(p, l.lot, l.expiry, 1);
@@ -643,7 +699,7 @@ function showProduct(id) {
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
     const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, price_source: price == null ? null : (price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
+    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);

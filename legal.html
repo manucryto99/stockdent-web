@@ -67,11 +67,14 @@
     <p>Lorsqu'un cabinet enregistre le nom d'un produit identifié par un code standard (GTIN ou HIBC), ce nom peut être proposé aux autres cabinets pour le même code. Seuls le code et le nom du produit sont partagés, sans indication du cabinet qui l'a saisi ni de ses quantités.</p>
     <h3>Prix de référence</h3>
     <p>Les prix d'achat unitaires saisis par les cabinets pour un produit identifié par un code standard alimentent, de façon anonyme, un prix de référence (la médiane). Ce prix n'est proposé aux autres cabinets que lorsqu'au moins trois cabinets différents ont renseigné un prix pour ce produit, afin qu'aucun prix d'un cabinet ne puisse être reconnu. Le cabinet qui a saisi un prix et ses quantités ne sont jamais communiqués.</p>
+    <h3>Prix indicatifs trouvés en ligne</h3>
+    <p>Pour un produit sans prix, son code produit et son nom peuvent être transmis à un service de recherche (Serper.dev — Google Shopping, ou Tavily) afin de trouver des offres publiques en ligne. Le résultat est un prix indicatif (médiane des offres), à vérifier ; il n'alimente pas le prix de référence. Aucune donnée personnelle ni de stock n'est transmise.</p>
     <h3>Recherche des noms dans les bases officielles</h3>
     <p>Pour trouver le nom d'un produit scanné, seul son code produit est transmis aux bases EUDAMED (Commission européenne, via le service BEUDAMED d'OpenRegulatory) et GUDID (FDA, États-Unis). Aucune donnée personnelle ni de stock n'est transmise.</p>
     <h3>Destinataires et sous-traitants</h3>
     <ul>
       <li>Supabase (base de données et authentification) — données hébergées en Irlande ;</li>
+      <li>Serper.dev et Tavily (recherche de prix publics en ligne) — seuls le code et le nom du produit leur sont transmis ;</li>
       <li>Brevo SAS, France (envoi des e-mails de confirmation et de réinitialisation) ;</li>
       <li>GitHub, Inc. (hébergement des fichiers de l'application, sans accès à vos données de stock).</li>
     </ul>
