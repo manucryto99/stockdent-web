@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.16';
+const APP_VERSION = '2.17';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -132,6 +132,42 @@ function stockValue(list = S.products) {
   let v = 0, missing = 0;
   for (const p of list) { const pr = priceOf(p); if (pr == null) { if (totalOf(p.id) > 0) missing++; } else v += pr * totalOf(p.id); }
   return { v, missing };
+}
+// Compléter les prix manquants (produits en stock sans prix d'achat)
+const missingPrice = () => S.products.filter(p => priceOf(p) == null && totalOf(p.id) > 0)
+  .sort((a, b) => (a.category || '~').localeCompare(b.category || '~', 'fr') || a.name.localeCompare(b.name, 'fr'));
+function showPriceFill(fromStart) {
+  const list = missingPrice(); if (!list.length) return toast('Tous les produits en stock ont un prix');
+  const dec = LANG === 'en' ? '.' : ',';
+  openSheet(`<h3>Prix des produits en stock</h3>
+    <p class="hint"><span>${list.length}</span> <span>${list.length > 1 ? 'produits en stock n\'ont pas encore de prix d\'achat.' : 'produit en stock n\'a pas encore de prix d\'achat.'}</span> <span>Indiquez le prix unitaire pour calculer la valeur du stock ; laissez vide ceux que vous ne connaissez pas.</span></p>
+    <div class="list">${list.map(p => `<div class="item" style="gap:10px"><div class="grow" style="min-width:0"><div class="t">${esc(p.name)}</div><div class="s"><span>${esc(p.category || 'Sans catégorie')}</span> · <span>en stock</span> : ${totalOf(p.id)}</div></div>
+      <input class="pf" data-id="${p.id}" inputmode="decimal" placeholder="€" style="width:92px;text-align:right"></div>`).join('')}</div>
+    <div class="row" style="margin-top:14px"><button class="btn ghost" style="flex:1" id="pfLater">${fromStart ? 'Plus tard' : 'Fermer'}</button><button class="btn" style="flex:2" id="pfSave">Enregistrer les prix</button></div>
+    ${fromStart ? '<p class="hint" style="text-align:center;margin-top:10px"><a href="#" id="pfNever">Ne plus me le proposer à l\'ouverture</a></p>' : ''}`);
+  const inputs = [...document.querySelectorAll('#sheet .pf')];
+  inputs.forEach((el, i) => el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); (inputs[i + 1] || $('#pfSave')).focus(); } });
+  const later = () => { Settings.set('priceAsk', { ...Settings.get('priceAsk', {}), until: todayISO() }); closeSheet(); };
+  $('#pfLater').onclick = later;
+  $('#pfNever') && ($('#pfNever').onclick = e => { e.preventDefault(); Settings.set('priceAsk', { never: true }); closeSheet(); toast('Vous pourrez compléter les prix depuis l\'onglet Stock', 3500); });
+  $('#pfSave').onclick = () => safe(async () => {
+    const todo = [];
+    for (const el of inputs) {
+      const v = parsePrice(el.value); if (v == null) continue;
+      if (Number.isNaN(v)) { el.focus(); return toast('Prix invalide'); }
+      todo.push([prodById(el.dataset.id), v]);
+    }
+    if (!todo.length) return later();
+    for (const [p, v] of todo) await Store.put('products', { ...p, unit_price: v });
+    Settings.set('priceAsk', { ...Settings.get('priceAsk', {}), until: todayISO() });
+    closeSheet(); render(); toast(`${todo.length} prix enregistré${todo.length > 1 ? 's' : ''} · valeur du stock : ${eur(stockValue().v)}`, 3500);
+  });
+}
+// À l'ouverture : une fois par jour au plus, tant que des produits en stock n'ont pas de prix
+function askMissingPrices() {
+  const a = Settings.get('priceAsk', {});
+  if (a.never || a.until === todayISO() || !missingPrice().length) return;
+  setTimeout(() => { if (!$('#sheetBg').classList.contains('open')) showPriceFill(true); }, 1200);
 }
 function productStatus(p) {
   const t = todayISO(), wd = warnDays(), ls = lotsOf(p.id), tot = totalOf(p.id);
@@ -497,7 +533,7 @@ function renderStock() {
     <div class="seg" style="margin-top:8px"><button class="${stockFilter === 'all' ? 'on in' : ''}" data-f="all">Tout (${S.products.length})</button><button class="${stockFilter === 'alert' ? 'on out' : ''}" data-f="alert">À surveiller</button></div>
     ${uncat ? `<button class="btn ghost block" id="autoCat" style="margin-top:8px">🏷️ Classer automatiquement (${uncat} sans catégorie)</button>` : ''}
     ${S.products.length ? `<div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Valeur du stock</div><div class="val">${eur(sv.v)}</div></div>
-      <div class="hint" style="margin:0;text-align:right">${sv.missing ? `<span>${sv.missing}</span> <span>${sv.missing > 1 ? 'produits sans prix' : 'produit sans prix'}</span>` : '<span>Tous les produits ont un prix</span>'}</div></div>` : ''}
+      <div class="hint" style="margin:0;text-align:right">${sv.missing ? `<span>${sv.missing}</span> <span>${sv.missing > 1 ? 'produits sans prix' : 'produit sans prix'}</span><br><a href="#" id="fillPrices">Compléter les prix</a>` : '<span>Tous les produits ont un prix</span>'}</div></div>` : ''}
     ${keys.length > 1 && !forceOpen ? `<div class="row" style="justify-content:flex-end;gap:14px;margin:10px 2px 0;font-size:13px"><a href="#" id="drOpen">Tout ouvrir</a><a href="#" id="drClose">Tout fermer</a></div>` : ''}
     ${keys.length ? keys.map(k => {
       const ps = groups[k].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
@@ -525,6 +561,7 @@ function renderStock() {
   document.querySelectorAll('#view .seg button').forEach(b => b.onclick = () => { stockFilter = b.dataset.f; renderStock(); });
   document.querySelectorAll('#view .item').forEach(el => el.onclick = () => showProduct(el.dataset.id));
   $('#add').onclick = () => showProduct(null);
+  $('#fillPrices') && ($('#fillPrices').onclick = e => { e.preventDefault(); showPriceFill(false); });
   $('#autoCat') && ($('#autoCat').onclick = () => safe(async () => {
     const todo = S.products.filter(p => !p.category).map(p => [p, suggestCat(p.name)]).filter(x => x[1]);
     const left = uncat - todo.length;
@@ -1332,7 +1369,7 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
   else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
-  else { dailyNotify(); watchSources(); }
+  else { dailyNotify(); watchSources(); askMissingPrices(); }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
       safe(async () => { await Store.load(); if (view !== 'scan') render(); else updateBadge(); });
