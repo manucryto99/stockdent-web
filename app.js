@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.20';
+const APP_VERSION = '2.21';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -27,7 +27,7 @@ function sbConfig() {
 }
 
 /* ---------- Données : local ou Supabase ---------- */
-const S = { products: [], lots: [], movements: [], catalog: [] };
+const S = { products: [], lots: [], movements: [], catalog: [], outs: [] };
 const Store = {
   sb: null, session: null, clinic: null, isAdmin: false, catalogCount: 0,
   isCloud() { return !!this.sb; },
@@ -55,11 +55,24 @@ const Store = {
       ]);
       if (m.error) throw m.error;
       S.products = p; S.lots = l; S.movements = m.data;
+      S.outs = await this.outs();
       S.catalog = [];
       try { const { data } = await this.sb.rpc('catalog_count'); this.catalogCount = data || 0; } catch { this.catalogCount = 0; }
     } else {
       try { Object.assign(S, JSON.parse(localStorage.getItem('sd_data')) || {}); } catch { }
+      const since = new Date(Date.now() - CONS_DAYS * 864e5).toISOString();
+      S.outs = (S.movements || []).filter(m => m.type === 'out' && m.at >= since).map(m => ({ product_id: m.product_id, qty: m.qty, at: m.at }));
     }
+  },
+  // Sorties de stock des 90 derniers jours (pour la consommation moyenne)
+  async outs() {
+    const since = new Date(Date.now() - CONS_DAYS * 864e5).toISOString(), out = [];
+    for (let from = 0; from < 20000; from += 1000) {
+      const { data, error } = await this.sb.from('movements').select('product_id,qty,at').eq('type', 'out').gte('at', since).order('at').range(from, from + 999);
+      if (error) return out;
+      out.push(...data); if (data.length < 1000) break;
+    }
+    return out;
   },
   // Lecture complète par pages de 1000 (limite Supabase par requête)
   async all(table, order) {
@@ -107,9 +120,27 @@ const lotsOf = pid => S.lots.filter(l => l.product_id === pid && l.qty > 0)
   .sort((a, b) => (a.expiry || '9999') < (b.expiry || '9999') ? -1 : 1);
 const totalOf = pid => lotsOf(pid).reduce((s, l) => s + l.qty, 0);
 const warnDays = () => +Settings.get('warnDays', 30);
+const reorderDays = () => +Settings.get('reorderDays', 30);   // alerte si le stock ne couvre plus que N jours de consommation
+const coverDays = () => +Settings.get('coverDays', 60);       // la commande suggérée couvre N jours de consommation
+
+/* ---------- Consommation moyenne (sorties des 90 derniers jours) ---------- */
+const CONS_DAYS = 90, CONS_MIN_DAYS = 14;
+let consCache = null;
+function consumption(p) {
+  if (!consCache) { consCache = new Map(); for (const m of S.outs || []) { if (!m.product_id) continue; const a = consCache.get(m.product_id) || []; a.push(m); consCache.set(m.product_id, a); } }
+  const created = p.created_at ? new Date(p.created_at).getTime() : 0;
+  const days = Math.min(CONS_DAYS, created ? (Date.now() - created) / 864e5 : CONS_DAYS);
+  if (days < CONS_MIN_DAYS) return null;                       // pas assez de recul
+  const since = Date.now() - days * 864e5, ms = (consCache.get(p.id) || []).filter(m => new Date(m.at).getTime() >= since);
+  const q = ms.reduce((s, m) => s + (+m.qty || 0), 0);
+  if (ms.length < 2 || q <= 0) return null;                    // au moins 2 sorties sur la période
+  const perDay = q / days, tot = totalOf(p.id);
+  return { perDay, days: Math.round(days), left: Math.floor(tot / perDay) };
+}
+const fmtRate = c => { const w = c.perDay * 7; return w >= 1 ? `≈ ${(Math.round(w * 10) / 10).toLocaleString(LOC())} / ${LANG === 'en' ? 'wk' : 'sem.'}` : `≈ ${(Math.round(c.perDay * 30 * 10) / 10).toLocaleString(LOC())} / ${LANG === 'en' ? 'month' : 'mois'}`; };
 
 function computeAlerts() {
-  const t = todayISO(), wd = warnDays(), expired = [], soon = [], low = [];
+  const t = todayISO(), wd = warnDays(), rd = reorderDays(), expired = [], soon = [], low = [], reorder = [];
   for (const l of S.lots) {
     if (!l.expiry || l.qty <= 0) continue;
     const p = prodById(l.product_id); if (!p) continue;
@@ -118,10 +149,11 @@ function computeAlerts() {
   }
   for (const p of S.products) {
     const tot = totalOf(p.id), min = p.min_qty ?? 1;
-    if (min > 0 && tot <= min) low.push({ p, tot, min });
+    if (min > 0 && tot <= min) { low.push({ p, tot, min }); continue; }
+    if (tot > 0 && rd > 0) { const c = consumption(p); if (c && c.left <= rd) reorder.push({ p, tot, c }); }
   }
-  expired.sort((a, b) => a.d - b.d); soon.sort((a, b) => a.d - b.d); low.sort((a, b) => a.tot - b.tot);
-  return { expired, soon, low, count: expired.length + soon.length + low.length };
+  expired.sort((a, b) => a.d - b.d); soon.sort((a, b) => a.d - b.d); low.sort((a, b) => a.tot - b.tot); reorder.sort((a, b) => a.c.left - b.c.left);
+  return { expired, soon, low, reorder, count: expired.length + soon.length + low.length + reorder.length };
 }
 /* ---------- Valorisation du stock (prix d'achat unitaire du produit) ---------- */
 const priceOf = p => (p && p.unit_price != null && p.unit_price !== '' && !isNaN(+p.unit_price)) ? +p.unit_price : null;
@@ -231,6 +263,7 @@ function productStatus(p) {
 }
 
 async function logMove(type, p, lot, expiry, qty, note) {
+  if (type === 'out') { S.outs.push({ product_id: p.id, qty, at: new Date().toISOString() }); consCache = null; }
   await Store.put('movements', {
     id: uuid(), at: new Date().toISOString(), type, product_id: p.id, product_name: p.name,
     lot: lot || null, expiry: expiry || null, qty, user_name: Settings.get('user', '') || Store.clinic?.display_name || null, note: note || null
@@ -396,7 +429,7 @@ async function onScan(text) {
   if (!c.key) { toast('Code illisible'); return resumeScan(); }
   const p = S.products.find(x => x.code === c.key) || null;
   const cat = !p ? catByCode(c.key) : null;
-  pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
+  pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', sup: cat?.supplier || null, lookup: null };
   if (p) { const sug = p.category ? null : suggestCat(p.name); pending.cat = p.category || sug || ''; pending.catAuto = !!sug; pending.price = priceOf(p); }
   else if (!pending.cat && pending.name) { const sug = suggestCat(pending.name); if (sug) { pending.cat = sug; pending.catAuto = true; } }
   if (!p && Store.isCloud() && Store.session) {
@@ -561,7 +594,7 @@ function showScanSheet() {
       if (!prod) {
         if (!P.name.trim()) return toast('Indiquez le nom du produit');
         if (Number.isNaN(P.price)) return toast('Prix invalide');
-        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
+        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, supplier: P.sup || null, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
         await Store.put('products', prod);
       }
       else {
@@ -639,7 +672,7 @@ function renderStock() {
     renderStock(); toast(`${todo.length} produit(s) classé(s)`);
   }));
 }
-function showProduct(id) {
+function showProduct(id, back) {
   const p = id ? prodById(id) : { id: uuid(), code: null, name: '', category: null, min_qty: 1, _new: true };
   const ls = id ? lotsOf(id) : [];
   openSheet(`
@@ -648,6 +681,8 @@ function showProduct(id) {
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
     <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
       <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
+    <label>Fournisseur</label><input id="eSup" list="eSupList" placeholder="ex. Henry Schein, Dentaltix…" value="${esc(p.supplier || '')}"><datalist id="eSupList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    ${(() => { if (p._new) return ''; const c = consumption(p); return c ? `<div class="hint" style="margin-top:6px">📈 <span>Consommation</span> ${fmtRate(c)} (<span>sur</span> ${c.days} <span>jours</span>) · <span>stock pour</span> <b>≈ ${c.left} <span>jours</span></b></div>` : ''; })()}
     ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>${p.price_source === 'web' ? '🔎' : '🔄'} ${priceSrcText(p)}</span>` : ''}</div>` : ''}
     ${!p._new && p.code && Store.isCloud() && Store.session ? '<button class="btn ghost block" id="eWeb" style="margin-top:8px">🔎 Chercher le prix en ligne</button><div id="eWebRes"></div>' : ''}
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
@@ -667,7 +702,7 @@ function showProduct(id) {
     eAuto = !!sug; setCatHint('eCat', eAuto);
   };
   $('#eName').oninput = eSuggest; if (!p.category) eSuggest();
-  $('#cl').onclick = closeSheet;
+  $('#cl').onclick = () => { closeSheet(); if (back) back(); };
   let eWebPrice = null;
   $('#eWeb') && ($('#eWeb').onclick = () => safe(async () => {
     const b = $('#eWeb'); b.disabled = true; b.innerHTML = '<span class="spin">⏳</span> <span>Recherche en ligne…</span>';
@@ -687,7 +722,7 @@ function showProduct(id) {
     const l = S.lots.find(x => x.id === row.dataset.l);
     if (b.dataset.a === '+') await stockIn(p, l.lot, l.expiry, 1);
     else { if (l.qty <= 1) await Store.del('lots', l.id); else await Store.put('lots', { ...l, qty: l.qty - 1 }); await logMove('out', p, l.lot, l.expiry, 1, 'manuel'); }
-    showProduct(p.id); updateBadge();
+    showProduct(p.id, back); updateBadge();
   })));
   $('#del') && ($('#del').onclick = () => safe(async () => {
     if (!confirm('Supprimer « ' + p.name + ' » et tout son stock ?')) return;
@@ -699,11 +734,11 @@ function showProduct(id) {
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
     const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
+    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), supplier: $('#eSup').value.trim() || null, unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
-    closeSheet(); render(); toast('Enregistré');
+    closeSheet(); render(); toast('Enregistré'); if (back) back();
   });
 }
 
@@ -724,9 +759,11 @@ function renderAlerts() {
     lossCard(a),
     block('Périmés', a.expired, x => line('red', x.p.name, `Lot ${esc(x.l.lot || '—')} · périmé depuis le ${fmtDate(x.l.expiry)}`, `<span class="tag red">${x.l.qty} ex.</span>`, x.p.id)),
     block(`Périment sous ${warnDays()} jours`, a.soon, x => line('amb', x.p.name, `Lot ${esc(x.l.lot || '—')} · ${fmtDate(x.l.expiry)}`, `<span class="tag amb">J-${x.d}</span>`, x.p.id)),
-    block('Stock bas / à commander', a.low, x => line(x.tot ? 'amb' : 'red', x.p.name, x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock', `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id))
-  ].join('') + `<button class="btn ghost block" id="shop" style="margin-top:12px">Copier la liste à commander</button>`
-    : '<div class="empty">✅ Aucune alerte.<br>Rien de périmé et aucun stock bas.</div>';
+    block('Stock bas / à commander', a.low, x => line(x.tot ? 'amb' : 'red', x.p.name, x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock', `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id)),
+    block(`À réapprovisionner (rupture prévue sous ${reorderDays()} jours)`, a.reorder, x => line('pri', x.p.name, `<span>Stock</span> : ${x.tot} · <span>consommation</span> ${fmtRate(x.c)}`, `<span class="tag pri">≈ J-${x.c.left}</span>`, x.p.id))
+  ].join('') : '<div class="empty">✅ Aucune alerte.<br>Rien de périmé et aucun stock bas.</div>';
+  const nOrder = orderItems().length;
+  if (nOrder) $('#view').insertAdjacentHTML(a.count ? 'afterbegin' : 'beforeend', `<button class="btn block" id="shop" style="margin:4px 0 8px">🛒 <span>Liste de commande</span> (${nOrder})</button>`);
   if (Store.isCloud() && Store.session && Store.clinic) {
     $('#view').insertAdjacentHTML('beforeend', `<h2>Évolution des alertes</h2><div class="card" style="padding:10px 12px">
       <div class="seg small" id="ahRange" style="margin:0 0 8px"><button data-r="30" class="u on">30 jours</button><button data-r="90" class="u">90 jours</button></div>
@@ -742,12 +779,77 @@ function renderAlerts() {
     load(30);
   }
   document.querySelectorAll('#view .item').forEach(el => el.onclick = () => showProduct(el.dataset.id));
-  $('#shop') && ($('#shop').onclick = async () => {
-    const txt = 'À commander :\n' + a.low.map(x => `- ${x.p.name} (reste ${x.tot})`).join('\n') +
-      (a.expired.length ? '\n\nÀ remplacer (périmés) :\n' + a.expired.map(x => `- ${x.p.name}, lot ${x.l.lot || '—'} (${x.l.qty})`).join('\n') : '');
-    const txtL = txt.split('\n').map(tr).join('\n');
-    try { await navigator.clipboard.writeText(txtL); toast('Liste copiée'); } catch { prompt('Copiez la liste :', txtL); }
+  $('#shop') && ($('#shop').onclick = () => showOrder());
+}
+
+/* ---------- Liste de commande par fournisseur ---------- */
+// Produits en stock bas ou dont la rupture est prévue ; quantité suggérée pour couvrir N jours de consommation.
+function orderItems() {
+  const a = computeAlerts(), cov = coverDays();
+  return [...a.low.map(x => ({ ...x, c: consumption(x.p), why: 'low' })), ...a.reorder.map(x => ({ ...x, min: x.p.min_qty ?? 1, why: 'reorder' }))].map(x => {
+    const min = x.p.min_qty ?? 1;
+    const target = x.c ? Math.max(Math.ceil(x.c.perDay * cov), min + 1) : Math.max(min * 2, 1);
+    return { ...x, qty: Math.max(1, target - x.tot), price: priceOf(x.p) };
   });
+}
+const NO_SUP = 'Fournisseur non renseigné';
+const supplierOf = p => (p.supplier || '').trim() || NO_SUP;
+const suppliers = () => [...new Set(S.products.map(p => (p.supplier || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+function showOrder() {
+  const items = orderItems(); if (!items.length) return toast('Rien à commander pour le moment');
+  const st = new Map(items.map(x => [x.p.id, { on: true, qty: x.qty }]));
+  const groups = new Map(); for (const x of items) { const k = supplierOf(x.p); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+  const keys = [...groups.keys()].sort((a, b) => (a === NO_SUP) - (b === NO_SUP) || a.localeCompare(b, 'fr'));
+  const sumOf = arr => { let v = 0, miss = 0; for (const x of arr) { const s = st.get(x.p.id); if (!s.on || !s.qty) continue; if (x.price == null) miss++; else v += x.price * s.qty; } return { v, miss }; };
+  const amount = ({ v, miss }) => !v && miss ? `<span class="hint">${miss} <span>sans prix</span></span>` : `${eur(v)}${miss ? ` <span class="hint">+ ${miss} <span>sans prix</span></span>` : ''}`;
+  openSheet(`<h3>🛒 Liste de commande</h3>
+    <p class="hint"><span>Produits en stock bas ou dont la rupture est prévue sous</span> ${reorderDays()} <span>jours. Quantités suggérées pour couvrir</span> ${coverDays()} <span>jours de consommation (moyenne des 90 derniers jours) ; modifiables.</span></p>
+    ${keys.map((k, gi) => `<div class="card list" style="padding:8px 12px" data-g="${gi}">
+      <div class="row" style="justify-content:space-between;align-items:baseline"><b>${esc(tr(k))}</b><span class="og" data-g="${gi}"></span></div>
+      ${groups.get(k).map(x => `<div class="item" style="gap:8px" data-id="${x.p.id}"><input type="checkbox" class="oc" checked style="width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--pri)">
+        <div class="grow" style="min-width:0"><div class="t">${esc(x.p.name)}</div><div class="s"><span class="tag ${x.why === 'low' ? (x.tot ? 'amb' : 'red') : 'pri'}">${x.why === 'low' ? (x.tot ? tr('stock bas') : tr('rupture')) : '≈ J-' + x.c.left}</span> <span>stock</span> ${x.tot}${x.c ? ' · ' + fmtRate(x.c) : ''}${x.price != null ? ' · ' + eur(x.price) : ''}</div></div>
+        <input class="oq" type="number" min="0" inputmode="numeric" value="${x.qty}" style="width:64px;padding:8px;text-align:right;flex:none"></div>`).join('')}
+      <div class="row" style="gap:6px;margin-top:8px"><button class="btn ghost" style="flex:1;padding:8px" data-mail="${gi}">✉️ <span>E-mail</span></button><button class="btn ghost" style="flex:1;padding:8px" data-copy="${gi}">📋 <span>Copier</span></button></div></div>`).join('')}
+    <div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Montant estimatif</div><div class="val" id="oTot"></div></div></div>
+    <p class="hint">Estimation à partir des prix connus (catalogue, saisis, référence ou web). Touchez un produit pour renseigner son fournisseur ou son prix.</p>
+    <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:1" id="oClose">Fermer</button><button class="btn" style="flex:1" id="oCsv">Export CSV</button></div>`);
+  const refresh = () => {
+    keys.forEach((k, gi) => { const el = document.querySelector(`#sheet .og[data-g="${gi}"]`); if (el) el.innerHTML = amount(sumOf(groups.get(k))); });
+    $('#oTot').innerHTML = amount(sumOf(items));
+  };
+  document.querySelectorAll('#sheet .item[data-id]').forEach(row => {
+    const s = st.get(row.dataset.id);
+    row.querySelector('.oc').onchange = e => { s.on = e.target.checked; row.style.opacity = s.on ? 1 : .45; refresh(); };
+    row.querySelector('.oq').oninput = e => { s.qty = Math.max(0, Math.floor(+e.target.value || 0)); refresh(); };
+    row.querySelector('.grow').onclick = () => showProduct(row.dataset.id, showOrder);
+  });
+  const textOf = k => {
+    const lines = groups.get(k).filter(x => st.get(x.p.id).on && st.get(x.p.id).qty).map(x => `- ${st.get(x.p.id).qty} × ${x.p.name}${x.p.code ? ' (' + x.p.code + ')' : ''}`);
+    return lines.length ? lines.join('\n') : '';
+  };
+  keys.forEach((k, gi) => {
+    document.querySelector(`#sheet [data-copy="${gi}"]`).onclick = async () => {
+      const t = textOf(k); if (!t) return toast('Aucun produit sélectionné');
+      const full = tr('Commande') + (k !== NO_SUP ? ' — ' + k : '') + '\n' + t;
+      try { await navigator.clipboard.writeText(full); toast('Liste copiée'); } catch { prompt(tr('Copiez la liste :'), full); }
+    };
+    document.querySelector(`#sheet [data-mail="${gi}"]`).onclick = () => {
+      const t = textOf(k); if (!t) return toast('Aucun produit sélectionné');
+      const em = Settings.get('supEmails', {}); let to = k !== NO_SUP ? em[k] : '';
+      if (k !== NO_SUP && to === undefined) { to = (prompt(tr('Adresse e-mail de commande de') + ' ' + k + ' ' + tr('(facultatif, mémorisée)'), '') || '').trim(); Settings.set('supEmails', { ...em, [k]: to }); }
+      const cab = Store.clinic?.name || 'StockDent';
+      const body = (LANG === 'en' ? 'Hello,\n\nPlease find our order below:\n\n' : 'Bonjour,\n\nVoici notre commande :\n\n') + t + (LANG === 'en' ? '\n\nCould you confirm prices and delivery time?\n\nKind regards,\n' : '\n\nMerci de nous confirmer les prix et le délai de livraison.\n\nCordialement,\n') + cab;
+      location.href = `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent((LANG === 'en' ? 'Order — ' : 'Commande — ') + cab)}&body=${encodeURIComponent(body)}`;
+    };
+  });
+  $('#oClose').onclick = closeSheet;
+  $('#oCsv').onclick = () => {
+    const num = v => v == null ? '' : String(Math.round(v * 100) / 100).replace('.', LANG === 'en' ? '.' : ',');
+    const rows = [LANG === 'en' ? ['Supplier', 'Product', 'Code', 'Stock', 'Quantity', 'Unit price (€)', 'Amount (€)'] : ['Fournisseur', 'Produit', 'Code', 'Stock', 'Quantité', 'Prix unitaire (€)', 'Montant (€)']];
+    for (const k of keys) for (const x of groups.get(k)) { const s = st.get(x.p.id); if (!s.on || !s.qty) continue; rows.push([tr(k), x.p.name, x.p.code || '', x.tot, s.qty, num(x.price), x.price == null ? '' : num(x.price * s.qty)]); }
+    download('commande-' + todayISO() + '.csv', '\ufeff' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
+  };
+  refresh();
 }
 
 /* ---------- Graphique d'évolution des alertes (un point par jour, enregistré côté serveur) ---------- */
@@ -810,6 +912,9 @@ function renderSettings() {
     <label>Langue / Language</label><select id="sLang"><option value="fr" ${LANG === 'fr' ? 'selected' : ''}>Français</option><option value="en" ${LANG === 'en' ? 'selected' : ''}>English</option></select>
     <label>Votre prénom (affiché dans l'historique)</label><input id="sUser" value="${esc(Settings.get('user', ''))}">
     <label>Alerter combien de jours avant la péremption</label><input id="sDays" type="number" min="0" value="${warnDays()}">
+    <div class="row"><div style="flex:1"><label>Prévenir si le stock couvre moins de (jours)</label><input id="sReo" type="number" min="0" value="${reorderDays()}"></div>
+      <div style="flex:1"><label>Commander pour couvrir (jours)</label><input id="sCov" type="number" min="7" value="${coverDays()}"></div></div>
+    <p class="hint" style="margin-top:4px">Selon la consommation moyenne des 90 derniers jours (0 = désactivé).</p>
     <label><input type="checkbox" id="sAuto" style="width:auto" ${Settings.get('autoCam', true) ? 'checked' : ''}> Rallumer la caméra automatiquement</label>
   </div>
   ${cloud && Store.clinic ? `<div class="card"><b>Cabinet : ${esc(Store.clinic.name)}</b>
@@ -881,6 +986,8 @@ function renderSettings() {
     if (data?.error) return toast(data.error); $('#cCode').value = ''; toast('Code du cabinet modifié');
   }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
+  $('#sReo').onchange = e => { Settings.set('reorderDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
+  $('#sCov').onchange = e => { Settings.set('coverDays', Math.max(7, +e.target.value || 60)); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
   $('#sHelp') && ($('#sHelp').onclick = () => showHelp());
   $('#sSave').onclick = () => { Settings.set('sbUrl', $('#sUrl').value.trim()); Settings.set('sbKey', $('#sKey').value.trim()); Settings.set('localOnly', false); location.reload(); };
@@ -1065,7 +1172,7 @@ async function importCatalog(file) {
       const key = r[ci] ? StockParser.parseCode(r[ci]).key : null, name = (r[ni] || '').trim();
       if (!key || !name) { skipped++; continue; }
       const pr = pi >= 0 ? parsePrice(String(r[pi] ?? '').replace(/eur/i, '').replace(/[ .\u202f](?=\d{3}([.,]|$))/g, '')) : null;
-      out.set(key, { code: key, name, manufacturer: null, reference: null, category: ki >= 0 ? (r[ki] || null) : null, unit_price: pr > 0 ? pr : null, source: 'Import', updated_at: new Date().toISOString() });
+      out.set(key, { code: key, name, manufacturer: null, reference: null, category: ki >= 0 ? (r[ki] || null) : null, unit_price: pr > 0 ? pr : null, supplier: $('#mSup').value.trim() || null, source: 'Import', updated_at: new Date().toISOString() });
     }
     return { rows: [...out.values()], skipped };
   };
@@ -1074,6 +1181,7 @@ async function importCatalog(file) {
     <label>Colonne désignation</label><select id="mName">${opts(g.name)}</select>
     <label>Colonne catégorie (facultatif)</label><select id="mCat"><option value="-1">— aucune —</option>${opts(g.cat)}</select>
     <label>Colonne prix unitaire (facultatif)</label><select id="mPrice"><option value="-1">— aucune —</option>${opts(g.price)}</select>
+    <label>Fournisseur de ce catalogue (facultatif)</label><input id="mSup" list="mSupList" placeholder="ex. Henry Schein"><datalist id="mSupList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <div class="card" id="mPrev" style="font-size:13px"></div>
     <div class="row"><button class="btn ghost" style="flex:1" id="mNo">Annuler</button><button class="btn" style="flex:2" id="mGo">Importer</button></div>`);
   const prev = () => { const { rows, skipped } = build(), np = rows.filter(r => r.unit_price != null).length; $('#mPrev').innerHTML = `<b>${rows.length}</b> référence(s) valides${skipped ? `, ${skipped} ligne(s) ignorée(s) (sans code ou sans nom)` : ''}${np ? ` · <b>${np}</b> avec prix` : ''}<br>` + rows.slice(0, 5).map(r => `<div class="code">${esc(r.code)} → ${esc(r.name)}${r.unit_price != null ? ' · ' + eur(r.unit_price) : ''}</div>`).join(''); $('#mGo').disabled = !rows.length; };
@@ -1085,6 +1193,8 @@ async function importCatalog(file) {
     if (Store.isCloud()) { const { data } = await Store.sb.rpc('catalog_count'); Store.catalogCount = data || 0; }
     closeSheet(); renderSettings(); toast(rows.length + ' référence(s) importée(s)');
     if (rows.some(r => r.unit_price != null)) setTimeout(() => safe(() => autoPrices()), 800);   // applique les prix du catalogue aux produits en stock
+    const sup = rows[0]?.supplier;                                                                     // fournisseur attribué aux produits du catalogue qui n'en ont pas
+    if (sup) { const codes = new Set(rows.map(r => r.code)); for (const p of S.products.filter(p => p.code && codes.has(p.code) && !p.supplier)) await Store.put('products', { ...p, supplier: sup }); }
   });
 }
 
@@ -1464,7 +1574,7 @@ async function dailyNotify() {
   if (Settings.get('lastNotif') === todayISO()) return;
   const a = computeAlerts(); if (!a.count) return;
   Settings.set('lastNotif', todayISO());
-  const body = tr([a.expired.length && `${a.expired.length} lot(s) périmé(s)`, a.soon.length && `${a.soon.length} bientôt périmé(s)`, a.low.length && `${a.low.length} produit(s) en stock bas`].filter(Boolean).join(' · '));
+  const body = tr([a.expired.length && `${a.expired.length} lot(s) périmé(s)`, a.soon.length && `${a.soon.length} bientôt périmé(s)`, a.low.length && `${a.low.length} produit(s) en stock bas`, a.reorder.length && `${a.reorder.length} à réapprovisionner`].filter(Boolean).join(' · '));
   try { const reg = await navigator.serviceWorker?.ready; if (reg) reg.showNotification(tr('StockDent — alertes'), { body, icon: 'icons/icon-192.png', tag: 'daily' }); else new Notification('StockDent — alertes', { body }); } catch { }
 }
 
