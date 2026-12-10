@@ -29,8 +29,22 @@ function parseEuro(s: string): number | null {
   const v = Math.round(parseFloat(t) * 100) / 100;
   return v > 0 && v < 100000 ? v : null;
 }
-const words = (s: string) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z0-9]+/).filter((w) => w.length > 2);
-function overlap(a: string, b: string) { const A = new Set(words(a)), B = words(b); if (!A.size || !B.length) return 0; return B.filter((w) => A.has(w)).length / Math.min(A.size, B.length); }
+// Correspondance stricte entre le nom du produit et le titre d'une offre (Google renvoie souvent des produits sans rapport)
+const STOP = new Set(["de", "du", "la", "le", "les", "des", "et", "en", "pour", "avec", "the", "and", "for", "with", "of", "pk", "pcs", "pieces", "piece", "refill", "kit", "pack", "lot", "x"]);
+const norm = (s: string) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[™®©]/g, "");
+const toks = (s: string) => [...new Set(norm(s).split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !STOP.has(w)))];
+// Partie utile du nom : « Marque Produit – description longue » → « Marque Produit »
+function core(name: string) { const c = (name || "").split(/\s[–—-]\s/)[0].trim(); return toks(c).length >= 2 ? c : name; }
+function matches(name: string, title: string) {
+  const N = toks(core(name)); if (!N.length) return false;
+  const T = new Set(toks(title)), flat = norm(title).replace(/[^a-z0-9]/g, "");
+  const hit = (w: string) => T.has(w) || (w.length >= 4 && flat.includes(w)) || (w.length >= 5 && w.endsWith("s") && T.has(w.slice(0, -1)));
+  // Les références (mots avec chiffres, ex. 6550a2, b32) doivent toutes figurer dans le titre
+  const qty = (w: string) => /^\d+(pk|pcs|x|g|ml|mg|mm|er)$/.test(w);
+  if (N.some((w) => /\d/.test(w) && /[a-z]/.test(w) && w.length >= 3 && !qty(w) && !hit(w))) return false;
+  const common = N.filter(hit).length;
+  return common >= Math.min(2, N.length) && common / N.length >= 0.6;
+}
 async function post(url: string, headers: Record<string, string>, body: unknown, ms = 8000) {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
   try { const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal: ctl.signal }); return r.ok ? await r.json() : { _status: r.status }; }
@@ -65,13 +79,12 @@ function summarize(offers: Offer[]) {
 async function lookup(code: string, name: string) {
   const ean = /^\d{14}$/.test(code) && code.startsWith("0") ? code.slice(1) : code.replace(/^\+/, "");
   let offers: Offer[] = []; let query = "";
-  if (SERPER) {
-    query = ean; offers = await serper(ean);
-    if (!offers.length && name) { query = name; offers = (await serper(name)).filter((o) => overlap(name, o.title) >= 0.5); }
-  }
+  if (!name || !toks(core(name)).length) return { price: null, offers: [], query: "" };   // sans nom, impossible de vérifier les offres
+  const q = core(name);
+  if (SERPER) { query = q; offers = (await serper(q)).filter((o) => matches(name, o.title)); }
   if (!offers.length && TAVILY) {
-    query = `"${ean}" prix`; offers = await tavily(query);
-    if (!offers.length && name) { query = `${name} prix dentaire`; offers = (await tavily(query)).filter((o) => overlap(name, o.title) >= 0.4); }
+    query = `${q} prix`; offers = (await tavily(query)).filter((o) => matches(name, o.title));
+    if (!offers.length && /^\d{8,14}$/.test(ean)) { query = `"${ean}"`; offers = (await tavily(query)).filter((o) => matches(name, o.title)); }
   }
   return { ...summarize(offers), query };
 }
