@@ -74,6 +74,13 @@
     'Aide': 'Help', 'Contact': 'Contact', 'En créant un compte, vous acceptez les': 'By creating an account, you accept the',
     "conditions d'utilisation": 'terms of use', 'et la': 'and the', 'politique de confidentialité': 'privacy policy', 'Aide indisponible': 'Help unavailable',
     'Tout ouvrir': 'Open all', 'Tout fermer': 'Close all', 'produits': 'products', 'produit': 'product', 'unités': 'units', 'unité': 'unit',
+    "Prix d'achat unitaire (€, facultatif)": 'Unit purchase price (€, optional)', 'Prix unitaire (€)': 'Unit price (€)', 'ex. 12,50': 'e.g. 12.50',
+    'Valeur en stock :': 'Stock value:', 'Valeur du stock': 'Stock value', 'produits sans prix': 'products without a price', 'produit sans prix': 'product without a price',
+    'Tous les produits ont un prix': 'All products have a price', 'Valeur périmée': 'Expired value', 'À utiliser vite': 'Use soon', 'Prix invalide': 'Invalid price',
+    "Pour continuer à utiliser StockDent, activez l'abonnement du cabinet.": 'To keep using StockDent, activate the practice subscription.',
+    "L'administrateur du cabinet doit activer l'abonnement.": 'The practice administrator must activate the subscription.',
+    'mois': 'month', 'ou': 'or', 'an': 'year', '(2 mois offerts)': '(2 months free)', 'Pour tout le cabinet': 'For the whole practice', 'Utilisateurs illimités': 'Unlimited users',
+    "L'abonnement en ligne arrive très bientôt.": 'Online subscription is coming very soon.', 'En attendant, écrivez à': 'Meanwhile, write to', 'Vos données sont conservées.': 'Your data is kept.',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock

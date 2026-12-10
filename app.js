@@ -1,7 +1,8 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.15';
-const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
+const APP_VERSION = '2.16';
+const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
+const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
 const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -122,6 +123,16 @@ function computeAlerts() {
   expired.sort((a, b) => a.d - b.d); soon.sort((a, b) => a.d - b.d); low.sort((a, b) => a.tot - b.tot);
   return { expired, soon, low, count: expired.length + soon.length + low.length };
 }
+/* ---------- Valorisation du stock (prix d'achat unitaire du produit) ---------- */
+const priceOf = p => (p && p.unit_price != null && p.unit_price !== '' && !isNaN(+p.unit_price)) ? +p.unit_price : null;
+const eur = v => (+v || 0).toLocaleString(LOC(), { style: 'currency', currency: 'EUR' });
+const parsePrice = v => { const t = String(v ?? '').replace(/\s|€/g, '').replace(',', '.'); if (!t) return null; const n = Math.round(+t * 100) / 100; return isNaN(n) || n < 0 ? NaN : n; };
+const valueOf = p => { const pr = priceOf(p); return pr == null ? null : pr * totalOf(p.id); };
+function stockValue(list = S.products) {
+  let v = 0, missing = 0;
+  for (const p of list) { const pr = priceOf(p); if (pr == null) { if (totalOf(p.id) > 0) missing++; } else v += pr * totalOf(p.id); }
+  return { v, missing };
+}
 function productStatus(p) {
   const t = todayISO(), wd = warnDays(), ls = lotsOf(p.id), tot = totalOf(p.id);
   if (ls.some(l => l.expiry && l.expiry < t)) return ['red', 'Périmé'];
@@ -191,7 +202,10 @@ function showExpired() {
   const admin = Store.clinic.role === 'admin';
   openSheet(`<h3>Période d'essai terminée</h3>
     <p>L'essai gratuit de 14 jours du cabinet <b>${esc(Store.clinic.name)}</b> est terminé.</p>
-    <p class="hint">${admin ? 'Pour continuer à utiliser StockDent, activez l\'abonnement du cabinet.' : 'L\'administrateur du cabinet doit activer l\'abonnement.'} L'abonnement en ligne arrive très bientôt${SUPPORT_EMAIL ? ` ; en attendant, écrivez à <a href="mailto:${esc(SUPPORT_EMAIL)}">${esc(SUPPORT_EMAIL)}</a>` : ''}. Vos données sont conservées.</p>
+    <p class="hint"><span>${admin ? 'Pour continuer à utiliser StockDent, activez l\'abonnement du cabinet.' : 'L\'administrateur du cabinet doit activer l\'abonnement.'}</span></p>
+    <div class="card valcard"><div class="grow"><div class="val">${PRICE_CLINIC} € <span style="font-size:14px;font-weight:600">/ <span>mois</span></span></div><div class="hint" style="margin:0"><span>ou</span> <b>${PRICE_YEAR} € / <span>an</span></b> <span>(2 mois offerts)</span></div></div>
+      <div class="hint" style="margin:0;text-align:right"><span>Pour tout le cabinet</span><br><span>Utilisateurs illimités</span></div></div>
+    <p class="hint"><span>L'abonnement en ligne arrive très bientôt.</span>${SUPPORT_EMAIL ? ` <span>En attendant, écrivez à</span> <a href="mailto:${esc(SUPPORT_EMAIL)}">${esc(SUPPORT_EMAIL)}</a>.` : ''} <span>Vos données sont conservées.</span></p>
     <button class="btn ghost block" id="xCsv">Exporter mon stock (Excel)</button>
     <button class="btn ghost block" style="margin-top:8px" id="xRe">J'ai activé l'abonnement : actualiser</button>
     <button class="btn danger block" style="margin-top:8px" id="xOut">Se déconnecter</button>`);
@@ -295,7 +309,7 @@ async function onScan(text) {
   const p = S.products.find(x => x.code === c.key) || null;
   const cat = !p ? catByCode(c.key) : null;
   pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
-  if (p) { const sug = p.category ? null : suggestCat(p.name); pending.cat = p.category || sug || ''; pending.catAuto = !!sug; }
+  if (p) { const sug = p.category ? null : suggestCat(p.name); pending.cat = p.category || sug || ''; pending.catAuto = !!sug; pending.price = priceOf(p); }
   else if (!pending.cat && pending.name) { const sug = suggestCat(pending.name); if (sug) { pending.cat = sug; pending.catAuto = true; } }
   if (!p && scanMode === 'in') { pending.lookup = cat ? { state: 'found', name: cat.name, source: 'catalogue' } : { state: 'searching' }; showScanSheet(); lookupName(c); }
   else showScanSheet();
@@ -414,6 +428,7 @@ function showScanSheet() {
     ${p || isIn ? `<label>Quantité</label>
     <div class="stepper"><button id="qm">−</button><input id="pQty" type="number" min="1" value="${P.qty}"><button id="qp">+</button>
       ${p ? `<span class="hint">En stock : <b>${totalOf(p.id)}</b></span>` : ''}</div>` : ''}
+    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif)</label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
     <div class="row" style="margin-top:16px"><button class="btn ghost" style="flex:1" id="cancel">Annuler</button>
     ${p || isIn ? `<button class="btn" style="flex:2" id="ok">${isIn ? 'Ajouter au stock' : 'Retirer du stock'}</button>` : ''}</div>
 `);
@@ -428,6 +443,7 @@ function showScanSheet() {
     const g = id => $(id) && $(id).value;
     if ($('#pName')) P.name = g('#pName'); if ($('#pCat')) P.cat = g('#pCat') === '__new' ? '' : g('#pCat'); if ($('#pMin')) P.min = +g('#pMin');
     if ($('#pLot')) P.lot = g('#pLot').trim(); if ($('#pExp')) P.expiry = g('#pExp'); if ($('#pQty')) P.qty = Math.max(1, +g('#pQty') || 1);
+    if ($('#pPrice')) P.price = parsePrice(g('#pPrice'));
   };
   document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => { keep(); P.mode = b.dataset.m; showScanSheet(); });
   $('#qm') && ($('#qm').onclick = () => { $('#pQty').value = Math.max(1, +$('#pQty').value - 1); });
@@ -440,10 +456,17 @@ function showScanSheet() {
     if (P.mode === 'in') {
       if (!prod) {
         if (!P.name.trim()) return toast('Indiquez le nom du produit');
-        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, created_at: new Date().toISOString() };
+        if (Number.isNaN(P.price)) return toast('Prix invalide');
+        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, unit_price: P.price ?? null, created_at: new Date().toISOString() };
         await Store.put('products', prod);
       }
-      else if ((P.cat || null) !== (prod.category || null) && $('#pCat') !== null) { prod = { ...prod, category: P.cat || null }; await Store.put('products', prod); }
+      else {
+        if (Number.isNaN(P.price)) return toast('Prix invalide');
+        const upd = {};
+        if ((P.cat || null) !== (prod.category || null) && $('#pCat') !== null) upd.category = P.cat || null;
+        if (P.price != null && P.price !== priceOf(prod)) upd.unit_price = P.price;   // dernier prix d'achat connu
+        if (Object.keys(upd).length) { prod = { ...prod, ...upd }; await Store.put('products', prod); }
+      }
       await stockIn(prod, P.lot, P.expiry, P.qty);
       toast(`＋${P.qty} ${prod.name} (stock : ${totalOf(prod.id)})`);
     } else {
@@ -467,19 +490,22 @@ function renderStock() {
   const uncat = S.products.filter(p => !p.category).length;
   // Tiroirs fermés par défaut ; une recherche ou le filtre « À surveiller » les ouvre tous
   const forceOpen = !!q || stockFilter === 'alert';
+  const sv = stockValue();
   const opened = new Set(Settings.get('openCats', []));
   $('#view').innerHTML = `
     <div class="row"><input id="q" placeholder="Rechercher…" value="${esc(stockQuery)}"><button class="btn" id="add">＋</button></div>
     <div class="seg" style="margin-top:8px"><button class="${stockFilter === 'all' ? 'on in' : ''}" data-f="all">Tout (${S.products.length})</button><button class="${stockFilter === 'alert' ? 'on out' : ''}" data-f="alert">À surveiller</button></div>
     ${uncat ? `<button class="btn ghost block" id="autoCat" style="margin-top:8px">🏷️ Classer automatiquement (${uncat} sans catégorie)</button>` : ''}
+    ${S.products.length ? `<div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Valeur du stock</div><div class="val">${eur(sv.v)}</div></div>
+      <div class="hint" style="margin:0;text-align:right">${sv.missing ? `<span>${sv.missing}</span> <span>${sv.missing > 1 ? 'produits sans prix' : 'produit sans prix'}</span>` : '<span>Tous les produits ont un prix</span>'}</div></div>` : ''}
     ${keys.length > 1 && !forceOpen ? `<div class="row" style="justify-content:flex-end;gap:14px;margin:10px 2px 0;font-size:13px"><a href="#" id="drOpen">Tout ouvrir</a><a href="#" id="drClose">Tout fermer</a></div>` : ''}
     ${keys.length ? keys.map(k => {
       const ps = groups[k].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
       const st = ps.map(productStatus), red = st.filter(x => x[0] === 'red').length, amb = st.filter(x => x[0] === 'amb').length;
-      const units = ps.reduce((a, p) => a + totalOf(p.id), 0), open = forceOpen || opened.has(k);
+      const units = ps.reduce((a, p) => a + totalOf(p.id), 0), open = forceOpen || opened.has(k), gv = stockValue(ps);
       return `<div class="drawer${open ? ' open' : ''}" data-cat="${esc(k)}">
-        <button class="drhead" type="button" aria-expanded="${open}"><span class="chev">›</span><span class="drname">${esc(k)}</span>
-          ${red ? `<span class="tag red">${red}</span>` : ''}${amb ? `<span class="tag amb">${amb}</span>` : ''}<span class="drcount">${ps.length} <span>${ps.length > 1 ? 'produits' : 'produit'}</span> · ${units} <span>${units > 1 ? 'unités' : 'unité'}</span></span></button>
+        <button class="drhead" type="button" aria-expanded="${open}"><span class="chev">›</span><span class="drname"><span class="drt">${esc(k)}</span><span class="drcount">${ps.length} <span>${ps.length > 1 ? 'produits' : 'produit'}</span> · ${units} <span>${units > 1 ? 'unités' : 'unité'}</span>${gv.v ? ` · ${eur(gv.v)}` : ''}</span></span>
+          ${red ? `<span class="tag red">${red}</span>` : ''}${amb ? `<span class="tag amb">${amb}</span>` : ''}</button>
         <div class="drbody"><div class="card list" style="padding:2px 12px;margin-top:0">${ps.map((p, i) => {
           const [c, lbl] = st[i], next = lotsOf(p.id).find(l => l.expiry);
           return `<div class="item" data-id="${p.id}"><span class="dot ${c}"></span><div class="grow"><div class="t">${esc(p.name)}</div>
@@ -515,7 +541,9 @@ function showProduct(id) {
     <h3>${p._new ? 'Nouveau produit' : esc(p.name)}</h3>${p.code ? `<div class="code">${esc(p.code)}</div>` : ''}
     <label>Nom</label><input id="eName" value="${esc(p.name)}">
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
-    <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div><div style="flex:1"></div></div>
+    <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
+      <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
+    ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})</div>` : ''}
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
     ${!p._new ? `<h2 style="margin-left:0">Lots en stock · total ${totalOf(p.id)}</h2>
     ${ls.length ? ls.map(l => `<div class="lotline" data-l="${l.id}"><div class="grow"><b>Lot ${esc(l.lot || '—')}</b><div class="hint">exp. ${fmtDate(l.expiry)}${l.expiry ? ` (${daysUntil(l.expiry) < 0 ? 'périmé' : 'J-' + daysUntil(l.expiry)})` : ''}</div></div>
@@ -549,7 +577,8 @@ function showProduct(id) {
     const code = $('#eCode') ? $('#eCode').value.trim() : p.code;
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), created_at: p.created_at || new Date().toISOString() };
+    const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
+    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
@@ -558,11 +587,20 @@ function showProduct(id) {
 }
 
 /* ---------- Alertes ---------- */
+// Valeur des lots périmés (perte) et de ceux qui périment bientôt (à utiliser en priorité)
+function lossCard(a) {
+  const val = arr => arr.reduce((s, x) => s + (priceOf(x.p) ?? 0) * x.l.qty, 0);
+  const lost = val(a.expired), risk = val(a.soon);
+  if (!lost && !risk) return '';
+  return `<div class="card valcard" style="margin-top:4px">${lost ? `<div class="grow"><div class="hint" style="margin:0">Valeur périmée</div><div class="val" style="color:var(--red)">${eur(lost)}</div></div>` : ''}
+    ${risk ? `<div class="grow"><div class="hint" style="margin:0">À utiliser vite</div><div class="val" style="color:var(--amb)">${eur(risk)}</div></div>` : ''}</div>`;
+}
 function renderAlerts() {
   const a = computeAlerts();
   const line = (c, title, sub, right, pid) => `<div class="item" data-id="${pid}"><span class="dot ${c}"></span><div class="grow"><div class="t">${esc(title)}</div><div class="s">${sub}</div></div>${right}</div>`;
   const block = (t, arr, fn) => arr.length ? `<h2>${t} (${arr.length})</h2><div class="card list" style="padding:2px 12px">${arr.map(fn).join('')}</div>` : '';
   $('#view').innerHTML = a.count ? [
+    lossCard(a),
     block('Périmés', a.expired, x => line('red', x.p.name, `Lot ${esc(x.l.lot || '—')} · périmé depuis le ${fmtDate(x.l.expiry)}`, `<span class="tag red">${x.l.qty} ex.</span>`, x.p.id)),
     block(`Périment sous ${warnDays()} jours`, a.soon, x => line('amb', x.p.name, `Lot ${esc(x.l.lot || '—')} · ${fmtDate(x.l.expiry)}`, `<span class="tag amb">J-${x.d}</span>`, x.p.id)),
     block('Stock bas / à commander', a.low, x => line(x.tot ? 'amb' : 'red', x.p.name, x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock', `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id))
@@ -921,8 +959,9 @@ async function importCatalog(file) {
 }
 
 function exportStockCsv() {
-    const rows = [(LANG === 'en' ? ['Product', 'Category', 'Code', 'Lot', 'Expiry', 'Quantity', 'Alert threshold'] : ['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte'])];
-    for (const p of S.products) { const ls = lotsOf(p.id); if (!ls.length) rows.push([p.name, p.category || '', p.code || '', '', '', 0, p.min_qty ?? 1]); for (const l of ls) rows.push([p.name, p.category || '', p.code || '', l.lot || '', l.expiry || '', l.qty, p.min_qty ?? 1]); }
+    const rows = [(LANG === 'en' ? ['Product', 'Category', 'Code', 'Lot', 'Expiry', 'Quantity', 'Alert threshold', 'Unit price (€)', 'Value (€)'] : ['Produit', 'Catégorie', 'Code', 'Lot', 'Péremption', 'Quantité', 'Seuil alerte', 'Prix unitaire (€)', 'Valeur (€)'])];
+    const num = v => v == null ? '' : String(Math.round(v * 100) / 100).replace('.', LANG === 'en' ? '.' : ',');
+    for (const p of S.products) { const ls = lotsOf(p.id), pr = priceOf(p); if (!ls.length) rows.push([p.name, p.category || '', p.code || '', '', '', 0, p.min_qty ?? 1, num(pr), pr == null ? '' : num(0)]); for (const l of ls) rows.push([p.name, p.category || '', p.code || '', l.lot || '', l.expiry || '', l.qty, p.min_qty ?? 1, num(pr), pr == null ? '' : num(pr * l.qty)]); }
     download('stock-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
 }
 
