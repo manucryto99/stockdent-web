@@ -193,7 +193,7 @@ async function autoPrices(verbose) {
   return n;
 }
 // Recherche de prix en ligne (fonction price-web). Les résultats sont mis en cache côté serveur ;
-// côté appareil, on ne relance pas automatiquement un produit déjà cherché depuis moins de 7 jours.
+// côté appareil, on ne relance pas automatiquement un produit déjà cherché depuis moins de 30 jours.
 let webState = null;
 async function webQuery(items) {
   const { data, error } = await Store.sb.functions.invoke('price-web', { body: { items } });
@@ -204,7 +204,7 @@ async function webQuery(items) {
 async function webPrices(list, max, throttle) {
   if (webState === 'no_key') return 0;
   const tried = Settings.get('webTried', {}), now = Date.now();
-  const todo = list.filter(p => !throttle || !tried[p.code] || now - tried[p.code] > 7 * 864e5).slice(0, max);
+  const todo = list.filter(p => !throttle || !tried[p.code] || now - tried[p.code] > 30 * 864e5).slice(0, max);
   if (!todo.length) return 0;
   const res = await webQuery(todo.map(p => ({ code: p.code, name: p.name })));
   if (!res) return 0;

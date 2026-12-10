@@ -1,6 +1,6 @@
 // StockDent — prix indicatifs trouvés sur le web pour un produit (code-barres + nom)
 // Sources : Google Shopping via Serper.dev (clé SERPER_API_KEY), sinon recherche web Tavily (clé TAVILY_API_KEY).
-// Les résultats sont mis en cache 30 jours dans la table web_prices (partagée : ce sont des prix publics).
+// Les résultats sont mis en cache 90 jours dans la table web_prices (partagée : ce sont des prix publics).
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
 const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -85,13 +85,13 @@ Deno.serve(async (req) => {
   try { items = ((await req.json())?.items ?? []).slice(0, 25); } catch { return json({ error: "bad_request" }, 400); }
   items = items.filter((i) => i && typeof i.code === "string" && i.code.length <= 60);
   const codes = [...new Set(items.map((i) => i.code))];
-  // Cache (30 jours ; 7 jours pour un « introuvable »)
+  // Cache (90 jours ; 30 jours pour un « introuvable »)
   const cached = new Map<string, any>();
   if (codes.length) {
     const r = await fetch(SB_URL + "/rest/v1/web_prices?select=code,price,offers,checked_at&code=in.(" + codes.map((c) => '"' + c.replace(/"/g, "") + '"').join(",") + ")", { headers: DB });
     for (const row of r.ok ? await r.json() : []) {
       const age = (Date.now() - new Date(row.checked_at).getTime()) / 864e5;
-      if (age < (row.price == null ? 7 : 30)) cached.set(row.code, row);
+      if (age < (row.price == null ? 30 : 90)) cached.set(row.code, row);
     }
   }
   const results = [];
