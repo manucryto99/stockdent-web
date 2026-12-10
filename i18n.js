@@ -73,6 +73,7 @@
     'Nous contacter': 'Contact us', 'Mentions légales': 'Legal notice', "Confidentialité et conditions d'utilisation": 'Privacy and terms of use',
     'Aide': 'Help', 'Contact': 'Contact', 'En créant un compte, vous acceptez les': 'By creating an account, you accept the',
     "conditions d'utilisation": 'terms of use', 'et la': 'and the', 'politique de confidentialité': 'privacy policy', 'Aide indisponible': 'Help unavailable',
+    'Tout ouvrir': 'Open all', 'Tout fermer': 'Close all', 'produits': 'products', 'produit': 'product', 'unités': 'units', 'unité': 'unit',
     'catalogue importé': 'imported catalogue', 'catalogue': 'catalogue', 'Base commune StockDent': 'StockDent shared database',
     'produits dans la base commune': 'products in the shared database', 'contributions des cabinets': 'contributions from practices',
     // Stock

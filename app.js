@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.14';
+const APP_VERSION = '2.15';
 const PRICE_CLINIC = 19;          // hypothèse de prix mensuel par cabinet (tableau d'administration)
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
 const $ = (s, r = document) => r.querySelector(s);
@@ -465,15 +465,36 @@ function renderStock() {
   for (const p of items) (groups[p.category || 'Sans catégorie'] ||= []).push(p);
   const keys = Object.keys(groups).sort((a, b) => a.localeCompare(b, 'fr'));
   const uncat = S.products.filter(p => !p.category).length;
+  // Tiroirs fermés par défaut ; une recherche ou le filtre « À surveiller » les ouvre tous
+  const forceOpen = !!q || stockFilter === 'alert';
+  const opened = new Set(Settings.get('openCats', []));
   $('#view').innerHTML = `
     <div class="row"><input id="q" placeholder="Rechercher…" value="${esc(stockQuery)}"><button class="btn" id="add">＋</button></div>
     <div class="seg" style="margin-top:8px"><button class="${stockFilter === 'all' ? 'on in' : ''}" data-f="all">Tout (${S.products.length})</button><button class="${stockFilter === 'alert' ? 'on out' : ''}" data-f="alert">À surveiller</button></div>
     ${uncat ? `<button class="btn ghost block" id="autoCat" style="margin-top:8px">🏷️ Classer automatiquement (${uncat} sans catégorie)</button>` : ''}
-    ${keys.length ? keys.map(k => `<h2>${esc(k)}</h2><div class="card list" style="padding:2px 12px">${groups[k].sort((a, b) => a.name.localeCompare(b.name, 'fr')).map(p => {
-      const [c, lbl] = productStatus(p), next = lotsOf(p.id).find(l => l.expiry);
-      return `<div class="item" data-id="${p.id}"><span class="dot ${c}"></span><div class="grow"><div class="t">${esc(p.name)}</div>
-        <div class="s">${c ? `<span class="tag ${c}">${lbl}</span> ` : ''}${next ? 'exp. ' + fmtDate(next.expiry) : ''}</div></div><div class="qty">${totalOf(p.id)}</div></div>`;
-    }).join('')}</div>`).join('') : `<div class="empty">${S.products.length ? 'Aucun résultat' : 'Stock vide.<br>Scannez un produit en mode « Entrée » pour commencer.'}</div>`}`;
+    ${keys.length > 1 && !forceOpen ? `<div class="row" style="justify-content:flex-end;gap:14px;margin:10px 2px 0;font-size:13px"><a href="#" id="drOpen">Tout ouvrir</a><a href="#" id="drClose">Tout fermer</a></div>` : ''}
+    ${keys.length ? keys.map(k => {
+      const ps = groups[k].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      const st = ps.map(productStatus), red = st.filter(x => x[0] === 'red').length, amb = st.filter(x => x[0] === 'amb').length;
+      const units = ps.reduce((a, p) => a + totalOf(p.id), 0), open = forceOpen || opened.has(k);
+      return `<div class="drawer${open ? ' open' : ''}" data-cat="${esc(k)}">
+        <button class="drhead" type="button" aria-expanded="${open}"><span class="chev">›</span><span class="drname">${esc(k)}</span>
+          ${red ? `<span class="tag red">${red}</span>` : ''}${amb ? `<span class="tag amb">${amb}</span>` : ''}<span class="drcount">${ps.length} <span>${ps.length > 1 ? 'produits' : 'produit'}</span> · ${units} <span>${units > 1 ? 'unités' : 'unité'}</span></span></button>
+        <div class="drbody"><div class="card list" style="padding:2px 12px;margin-top:0">${ps.map((p, i) => {
+          const [c, lbl] = st[i], next = lotsOf(p.id).find(l => l.expiry);
+          return `<div class="item" data-id="${p.id}"><span class="dot ${c}"></span><div class="grow"><div class="t">${esc(p.name)}</div>
+            <div class="s">${c ? `<span class="tag ${c}">${lbl}</span> ` : ''}${next ? 'exp. ' + fmtDate(next.expiry) : ''}</div></div><div class="qty">${totalOf(p.id)}</div></div>`;
+        }).join('')}</div></div></div>`;
+    }).join('') : `<div class="empty">${S.products.length ? 'Aucun résultat' : 'Stock vide.<br>Scannez un produit en mode « Entrée » pour commencer.'}</div>`}`;
+  // Tiroirs : l'état ouvert / fermé de chaque catégorie est mémorisé sur le téléphone
+  const saveOpen = () => Settings.set('openCats', [...opened]);
+  document.querySelectorAll('#view .drhead').forEach(h => h.onclick = () => {
+    const d = h.parentElement, k = d.dataset.cat, open = !d.classList.contains('open');
+    d.classList.toggle('open', open); h.setAttribute('aria-expanded', open);
+    if (!forceOpen) { open ? opened.add(k) : opened.delete(k); saveOpen(); }
+  });
+  const all = shut => ev => { ev.preventDefault(); keys.forEach(k => shut ? opened.delete(k) : opened.add(k)); saveOpen(); renderStock(); };
+  $('#drOpen') && ($('#drOpen').onclick = all(false)); $('#drClose') && ($('#drClose').onclick = all(true));
   const qi = $('#q'); qi.oninput = () => { stockQuery = qi.value; const pos = qi.selectionStart; renderStock(); const n = $('#q'); n.focus(); n.setSelectionRange(pos, pos); };
   document.querySelectorAll('#view .seg button').forEach(b => b.onclick = () => { stockFilter = b.dataset.f; renderStock(); });
   document.querySelectorAll('#view .item').forEach(el => el.onclick = () => showProduct(el.dataset.id));
