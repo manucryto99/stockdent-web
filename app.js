@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.17';
+const APP_VERSION = '2.18';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -141,6 +141,7 @@ function showPriceFill(fromStart) {
   const dec = LANG === 'en' ? '.' : ',';
   openSheet(`<h3>Prix des produits en stock</h3>
     <p class="hint"><span>${list.length}</span> <span>${list.length > 1 ? 'produits en stock n\'ont pas encore de prix d\'achat.' : 'produit en stock n\'a pas encore de prix d\'achat.'}</span> <span>Indiquez le prix unitaire pour calculer la valeur du stock ; laissez vide ceux que vous ne connaissez pas.</span></p>
+    ${Store.isCloud() ? '<button class="btn ghost block" id="pfAuto" style="margin-bottom:6px">🔄 Récupérer les prix automatiquement</button>' : ''}
     <div class="list">${list.map(p => `<div class="item" style="gap:10px"><div class="grow" style="min-width:0"><div class="t">${esc(p.name)}</div><div class="s"><span>${esc(p.category || 'Sans catégorie')}</span> · <span>en stock</span> : ${totalOf(p.id)}</div></div>
       <input class="pf" data-id="${p.id}" inputmode="decimal" placeholder="€" style="width:92px;text-align:right"></div>`).join('')}</div>
     <div class="row" style="margin-top:14px"><button class="btn ghost" style="flex:1" id="pfLater">${fromStart ? 'Plus tard' : 'Fermer'}</button><button class="btn" style="flex:2" id="pfSave">Enregistrer les prix</button></div>
@@ -149,6 +150,10 @@ function showPriceFill(fromStart) {
   inputs.forEach((el, i) => el.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); (inputs[i + 1] || $('#pfSave')).focus(); } });
   const later = () => { Settings.set('priceAsk', { ...Settings.get('priceAsk', {}), until: todayISO() }); closeSheet(); };
   $('#pfLater').onclick = later;
+  $('#pfAuto') && ($('#pfAuto').onclick = () => safe(async () => {
+    $('#pfAuto').disabled = true; $('#pfAuto').innerHTML = '<span class="spin">⏳</span> <span>Recherche des prix…</span>';
+    const n = await autoPrices(true); closeSheet(); if (missingPrice().length) showPriceFill(false); else render();
+  }));
   $('#pfNever') && ($('#pfNever').onclick = e => { e.preventDefault(); Settings.set('priceAsk', { never: true }); closeSheet(); toast('Vous pourrez compléter les prix depuis l\'onglet Stock', 3500); });
   $('#pfSave').onclick = () => safe(async () => {
     const todo = [];
@@ -158,17 +163,32 @@ function showPriceFill(fromStart) {
       todo.push([prodById(el.dataset.id), v]);
     }
     if (!todo.length) return later();
-    for (const [p, v] of todo) await Store.put('products', { ...p, unit_price: v });
+    for (const [p, v] of todo) await Store.put('products', { ...p, unit_price: v, price_source: 'manuel' });
     Settings.set('priceAsk', { ...Settings.get('priceAsk', {}), until: todayISO() });
     closeSheet(); render(); toast(`${todo.length} prix enregistré${todo.length > 1 ? 's' : ''} · valeur du stock : ${eur(stockValue().v)}`, 3500);
   });
 }
-// À l'ouverture : une fois par jour au plus, tant que des produits en stock n'ont pas de prix
-function askMissingPrices() {
-  const a = Settings.get('priceAsk', {});
-  if (a.never || a.until === todayISO() || !missingPrice().length) return;
-  setTimeout(() => { if (!$('#sheetBg').classList.contains('open')) showPriceFill(true); }, 1200);
+// Récupération automatique des prix : catalogue fournisseur importé, sinon prix de référence (médiane d'au moins 3 cabinets).
+// Ne remplace jamais un prix saisi à la main ; met à jour les prix automatiques s'ils ont changé.
+async function autoPrices(verbose) {
+  if (!Store.isCloud() || !Store.session || !Store.clinic || Store.clinic.access === 'expired') return 0;
+  const cand = S.products.filter(p => p.code && (priceOf(p) == null || ['catalogue', 'reference'].includes(p.price_source)));
+  if (!cand.length) { if (verbose) toast('Aucun prix à récupérer'); return 0; }
+  const { data, error } = await Store.sb.rpc('ref_prices', { p_codes: [...new Set(cand.map(p => p.code))] });
+  if (error || !Array.isArray(data)) { if (verbose) toast('Récupération des prix impossible pour le moment'); return 0; }
+  const by = new Map(data.map(r => [r.code, r])); let n = 0;
+  for (const p of cand) {
+    const r = by.get(p.code); if (!r) continue;
+    const pr = Math.round(+r.price * 100) / 100;
+    if (priceOf(p) === pr && p.price_source === r.source) continue;
+    await Store.put('products', { ...p, unit_price: pr, price_source: r.source }); n++;
+  }
+  if (n && ['stock', 'alerts'].includes(view) && !$('#sheetBg').classList.contains('open')) render();
+  if (n) toast(`${n} prix récupéré${n > 1 ? 's' : ''} automatiquement`, 3000);
+  else if (verbose) toast('Aucun nouveau prix trouvé pour vos produits', 3500);
+  return n;
 }
+const priceSrcText = p => ({ catalogue: 'Prix récupéré du catalogue fournisseur importé', reference: 'Prix de référence : médiane constatée dans plusieurs cabinets (estimation)' })[p.price_source] || '';
 function productStatus(p) {
   const t = todayISO(), wd = warnDays(), ls = lotsOf(p.id), tot = totalOf(p.id);
   if (ls.some(l => l.expiry && l.expiry < t)) return ['red', 'Périmé'];
@@ -347,6 +367,14 @@ async function onScan(text) {
   pending = { c, p, lot: c.lot, expiry: c.expiry, qty: 1, mode: scanMode, name: cat ? cat.name : '', cat: cat?.category || '', lookup: null };
   if (p) { const sug = p.category ? null : suggestCat(p.name); pending.cat = p.category || sug || ''; pending.catAuto = !!sug; pending.price = priceOf(p); }
   else if (!pending.cat && pending.name) { const sug = suggestCat(pending.name); if (sug) { pending.cat = sug; pending.catAuto = true; } }
+  if (!p && Store.isCloud() && Store.session) {
+    const mine = pending, code = c.key;
+    Store.sb.rpc('ref_prices', { p_codes: [code] }).then(({ data }) => {
+      const r = Array.isArray(data) && data[0]; if (!r || pending !== mine || mine.price != null) return;
+      mine.price = mine.autoPrice = Math.round(+r.price * 100) / 100; mine.autoSrc = r.source;
+      const el = $('#pPrice'); if (el && !el.value) { el.value = String(mine.price).replace('.', LANG === 'en' ? '.' : ','); const h = $('#pPriceHint'); if (h) { h.hidden = false; h.textContent = r.source === 'catalogue' ? '🔄 catalogue fournisseur' : '🔄 prix de référence'; } }
+    }).catch(() => { });
+  }
   if (!p && scanMode === 'in') { pending.lookup = cat ? { state: 'found', name: cat.name, source: 'catalogue' } : { state: 'searching' }; showScanSheet(); lookupName(c); }
   else showScanSheet();
 }
@@ -464,7 +492,7 @@ function showScanSheet() {
     ${p || isIn ? `<label>Quantité</label>
     <div class="stepper"><button id="qm">−</button><input id="pQty" type="number" min="1" value="${P.qty}"><button id="qp">+</button>
       ${p ? `<span class="hint">En stock : <b>${totalOf(p.id)}</b></span>` : ''}</div>` : ''}
-    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif)</label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
+    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif) <span class="sugg" id="pPriceHint"${P.autoSrc && P.price === P.autoPrice ? '' : ' hidden'}>${P.autoSrc === 'catalogue' ? '🔄 catalogue fournisseur' : '🔄 prix de référence'}</span></label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
     <div class="row" style="margin-top:16px"><button class="btn ghost" style="flex:1" id="cancel">Annuler</button>
     ${p || isIn ? `<button class="btn" style="flex:2" id="ok">${isIn ? 'Ajouter au stock' : 'Retirer du stock'}</button>` : ''}</div>
 `);
@@ -493,14 +521,14 @@ function showScanSheet() {
       if (!prod) {
         if (!P.name.trim()) return toast('Indiquez le nom du produit');
         if (Number.isNaN(P.price)) return toast('Prix invalide');
-        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, unit_price: P.price ?? null, created_at: new Date().toISOString() };
+        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
         await Store.put('products', prod);
       }
       else {
         if (Number.isNaN(P.price)) return toast('Prix invalide');
         const upd = {};
         if ((P.cat || null) !== (prod.category || null) && $('#pCat') !== null) upd.category = P.cat || null;
-        if (P.price != null && P.price !== priceOf(prod)) upd.unit_price = P.price;   // dernier prix d'achat connu
+        if (P.price != null && P.price !== priceOf(prod)) { upd.unit_price = P.price; upd.price_source = 'manuel'; }   // dernier prix d'achat connu
         if (Object.keys(upd).length) { prod = { ...prod, ...upd }; await Store.put('products', prod); }
       }
       await stockIn(prod, P.lot, P.expiry, P.qty);
@@ -580,7 +608,7 @@ function showProduct(id) {
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
     <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
       <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
-    ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})</div>` : ''}
+    ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>🔄 ${priceSrcText(p)}</span>` : ''}</div>` : ''}
     ${p._new ? '<label>Code-barres (facultatif)</label><input id="eCode" placeholder="Laisser vide si aucun code">' : ''}
     ${!p._new ? `<h2 style="margin-left:0">Lots en stock · total ${totalOf(p.id)}</h2>
     ${ls.length ? ls.map(l => `<div class="lotline" data-l="${l.id}"><div class="grow"><b>Lot ${esc(l.lot || '—')}</b><div class="hint">exp. ${fmtDate(l.expiry)}${l.expiry ? ` (${daysUntil(l.expiry) < 0 ? 'périmé' : 'J-' + daysUntil(l.expiry)})` : ''}</div></div>
@@ -615,7 +643,7 @@ function showProduct(id) {
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
     const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, created_at: p.created_at || new Date().toISOString() };
+    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), unit_price: price, price_source: price == null ? null : (price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
@@ -930,10 +958,14 @@ async function readPdfTable(file) {
     let name = label(cells.map(c => c.replace(code, '').trim()).filter(Boolean));
     if (name.length < 3 && i > 0 && !rows[i - 1].some(findCode)) name = label(rows[i - 1]);
     if (name.length < 3 && rows[i + 1] && !rows[i + 1].some(findCode)) name = label(rows[i + 1]);
-    if (!out.has(code)) out.set(code, [code, name]);
+    // Prix : un montant suivi de « € » sur la ligne (ou la cellule voisine), sinon une cellule « 12,50 »
+    const near = [cells, rows[i + 1] && !rows[i + 1].some(findCode) ? rows[i + 1] : []].flat().join('  ');
+    const m = near.match(/(\d{1,5}(?:[ .\u202f]\d{3})*[.,]\d{2})\s*€/) || cells.join('  ').match(/(?:^|\s)(\d{1,5}[.,]\d{2})(?:\s|$)/);
+    const price = m ? m[1].replace(/[ .\u202f](?=\d{3}[.,])/g, '') : '';
+    if (!out.has(code)) out.set(code, [code, name, price]);
   });
   if (!out.size) throw new Error('Aucun code-barres trouvé dans ce PDF (catalogue scanné en image ?)');
-  return { header: ['Code-barres', 'Désignation'], body: [...out.values()] };
+  return { header: ['Code-barres', 'Désignation', 'Prix'], body: [...out.values()] };
 }
 async function readTable(file) {
   if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') return readPdfTable(file);
@@ -961,7 +993,9 @@ function guessColumns(header, body) {
   let name = byHeader(/d[ée]signation|libell|^nom|article|produit|description|intitul/i);
   if (name < 0 || name === code) { let best = 0; for (let i = 0; i < n; i++) { if (i === code) continue; const avg = sample.reduce((a, r) => a + (r[i] || '').length, 0) / (sample.length || 1); if (avg > best) { best = avg; name = i; } } }
   const cat = byHeader(/cat[ée]gor|famille|rayon|gamme/i);
-  return { code, name, cat };
+  let price = byHeader(/prix|tarif|^pu\b|p\.u|price|montant|€/i);
+  if (price < 0) { let best = 0; for (let i = 0; i < n; i++) { if ([code, name, cat].includes(i)) continue; const sc = score(i, /^\s*\d{1,5}([ .\u202f]\d{3})*[.,]\d{2}\s*(€|eur)?\s*$/i); if (sc > best && sc >= sample.length * 0.5) { best = sc; price = i; } } }
+  return { code, name, cat, price };
 }
 async function importCatalog(file) {
   toast('Lecture du fichier…');
@@ -969,12 +1003,13 @@ async function importCatalog(file) {
   const g = guessColumns(header, body);
   const opts = sel => header.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h || 'Colonne ' + (i + 1))}</option>`).join('');
   const build = () => {
-    const ci = +$('#mCode').value, ni = +$('#mName').value, ki = +$('#mCat').value, out = new Map();
+    const ci = +$('#mCode').value, ni = +$('#mName').value, ki = +$('#mCat').value, pi = +$('#mPrice').value, out = new Map();
     let skipped = 0;
     for (const r of body) {
       const key = r[ci] ? StockParser.parseCode(r[ci]).key : null, name = (r[ni] || '').trim();
       if (!key || !name) { skipped++; continue; }
-      out.set(key, { code: key, name, manufacturer: null, reference: null, category: ki >= 0 ? (r[ki] || null) : null, source: 'Import', updated_at: new Date().toISOString() });
+      const pr = pi >= 0 ? parsePrice(String(r[pi] ?? '').replace(/eur/i, '').replace(/[ .\u202f](?=\d{3}([.,]|$))/g, '')) : null;
+      out.set(key, { code: key, name, manufacturer: null, reference: null, category: ki >= 0 ? (r[ki] || null) : null, unit_price: pr > 0 ? pr : null, source: 'Import', updated_at: new Date().toISOString() });
     }
     return { rows: [...out.values()], skipped };
   };
@@ -982,16 +1017,18 @@ async function importCatalog(file) {
     <label>Colonne code-barres (EAN / GTIN / UDI)</label><select id="mCode">${opts(g.code)}</select>
     <label>Colonne désignation</label><select id="mName">${opts(g.name)}</select>
     <label>Colonne catégorie (facultatif)</label><select id="mCat"><option value="-1">— aucune —</option>${opts(g.cat)}</select>
+    <label>Colonne prix unitaire (facultatif)</label><select id="mPrice"><option value="-1">— aucune —</option>${opts(g.price)}</select>
     <div class="card" id="mPrev" style="font-size:13px"></div>
     <div class="row"><button class="btn ghost" style="flex:1" id="mNo">Annuler</button><button class="btn" style="flex:2" id="mGo">Importer</button></div>`);
-  const prev = () => { const { rows, skipped } = build(); $('#mPrev').innerHTML = `<b>${rows.length}</b> référence(s) valides${skipped ? `, ${skipped} ligne(s) ignorée(s) (sans code ou sans nom)` : ''}<br>` + rows.slice(0, 5).map(r => `<div class="code">${esc(r.code)} → ${esc(r.name)}</div>`).join(''); $('#mGo').disabled = !rows.length; };
-  ['#mCode', '#mName', '#mCat'].forEach(id => $(id).onchange = prev); prev();
+  const prev = () => { const { rows, skipped } = build(), np = rows.filter(r => r.unit_price != null).length; $('#mPrev').innerHTML = `<b>${rows.length}</b> référence(s) valides${skipped ? `, ${skipped} ligne(s) ignorée(s) (sans code ou sans nom)` : ''}${np ? ` · <b>${np}</b> avec prix` : ''}<br>` + rows.slice(0, 5).map(r => `<div class="code">${esc(r.code)} → ${esc(r.name)}${r.unit_price != null ? ' · ' + eur(r.unit_price) : ''}</div>`).join(''); $('#mGo').disabled = !rows.length; };
+  ['#mCode', '#mName', '#mCat', '#mPrice'].forEach(id => $(id).onchange = prev); prev();
   $('#mNo').onclick = closeSheet;
   $('#mGo').onclick = () => safe(async () => {
     const { rows } = build(); $('#mGo').disabled = true; $('#mGo').textContent = 'Import en cours…';
     await Store.putMany('catalog', rows, 'code');
     if (Store.isCloud()) { const { data } = await Store.sb.rpc('catalog_count'); Store.catalogCount = data || 0; }
     closeSheet(); renderSettings(); toast(rows.length + ' référence(s) importée(s)');
+    if (rows.some(r => r.unit_price != null)) setTimeout(() => safe(() => autoPrices()), 800);   // applique les prix du catalogue aux produits en stock
   });
 }
 
@@ -1369,7 +1406,7 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
   else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
-  else { dailyNotify(); watchSources(); askMissingPrices(); }
+  else { dailyNotify(); watchSources(); setTimeout(() => autoPrices(), 1500); }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
       safe(async () => { await Store.load(); if (view !== 'scan') render(); else updateBadge(); });
