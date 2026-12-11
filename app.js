@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.21';
+const APP_VERSION = '2.22';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -276,6 +276,7 @@ async function stockIn(p, lot, expiry, qty) {
   row.updated_at = new Date().toISOString();
   await Store.put('lots', row);
   await logMove('in', p, lot, expiry, qty);
+  await applyRecvSupplier(p);
 }
 async function stockOut(p, lot, qty) {
   let cands = lotsOf(p.id);
@@ -356,6 +357,10 @@ function renderScan() {
     <button class="in ${scanMode === 'in' ? 'on' : ''}" data-m="in">＋ Entrée en stock</button>
     <button class="out ${scanMode === 'out' ? 'on' : ''}" data-m="out">－ Sortie</button>
   </div>
+  <div class="card" id="recvCard" style="padding:8px 12px;margin-bottom:8px"${scanMode === 'in' ? '' : ' hidden'}>
+    <label style="margin-top:0">📦 Livraison de (facultatif)</label>
+    <div class="row"><input id="recvSup" list="recvList" placeholder="ex. Henry Schein" value="${esc(recvSupplier())}" autocomplete="off"><datalist id="recvList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>${recvSupplier() ? '<button class="btn ghost" id="recvClr" style="padding:8px 12px">✕</button>' : ''}</div>
+    <p class="hint" style="margin:4px 0 0">Les produits scannés en entrée seront rattachés à ce fournisseur (pendant 12 h).</p></div>
   <div id="reader">Caméra arrêtée</div>
   <div class="row"><button class="btn block" id="camBtn">Démarrer la caméra</button></div>
   <div class="card">
@@ -367,7 +372,11 @@ function renderScan() {
   document.querySelectorAll('#view .seg button').forEach(b => b.onclick = () => {
     scanMode = b.dataset.m; Settings.set('scanMode', scanMode);
     document.querySelectorAll('#view .seg button').forEach(x => x.classList.toggle('on', x.dataset.m === scanMode));
+    $('#recvCard').hidden = scanMode !== 'in';
   });
+  $('#recvSup').oninput = e => { const v = e.target.value.trim(); Settings.set('recv', v ? { sup: v, at: Date.now() } : null); };
+  $('#recvSup').onchange = e => { const v = e.target.value.trim(); Settings.set('recv', v ? { sup: v, at: Date.now() } : null); if (v) toast(LANG === 'en' ? `Delivery from ${v}` : `Livraison ${v}`); };
+  $('#recvClr') && ($('#recvClr').onclick = () => { Settings.set('recv', null); $('#recvSup').value = ''; $('#recvClr').remove(); });
   $('#camBtn').onclick = () => scanning ? stopScan(true) : startScan();
   const go2 = () => { const v = $('#manualCode').value; if (v.trim()) { $('#manualCode').value = ''; onScan(v); } };
   $('#manualGo').onclick = go2;
@@ -594,7 +603,7 @@ function showScanSheet() {
       if (!prod) {
         if (!P.name.trim()) return toast('Indiquez le nom du produit');
         if (Number.isNaN(P.price)) return toast('Prix invalide');
-        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, supplier: P.sup || null, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
+        prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, supplier: recvSupplier() || P.sup || null, manufacturer: P.lookup?.manufacturer || null, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
         await Store.put('products', prod);
       }
       else {
@@ -681,6 +690,7 @@ function showProduct(id, back) {
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
     <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
       <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
+    ${p.manufacturer ? `<div class="hint" style="margin-top:6px">🏭 <span>Fabricant</span> : <span class="notr">${esc(shortMfr(p.manufacturer))}</span></div>` : ''}
     <label>Fournisseur</label><input id="eSup" list="eSupList" placeholder="ex. Henry Schein, Dentaltix…" value="${esc(p.supplier || '')}"><datalist id="eSupList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     ${(() => { if (p._new) return ''; const c = consumption(p); return c ? `<div class="hint" style="margin-top:6px">📈 <span>Consommation</span> ${fmtRate(c)} (<span>sur</span> ${c.days} <span>jours</span>) · <span>stock pour</span> <b>≈ ${c.left} <span>jours</span></b></div>` : ''; })()}
     ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>${p.price_source === 'web' ? '🔎' : '🔄'} ${priceSrcText(p)}</span>` : ''}</div>` : ''}
@@ -795,6 +805,61 @@ function orderItems() {
 const NO_SUP = 'Fournisseur non renseigné';
 const supplierOf = p => (p.supplier || '').trim() || NO_SUP;
 const suppliers = () => [...new Set(S.products.map(p => (p.supplier || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+// « ULTRADENT PRODUCTS, INC. » → « Ultradent », « SEPTODONT SAS SPECIALITES SEPTODONT » → « Septodont »
+const MFR_DROP = new Set(['inc', 'gmbh', 'co', 'kg', 'sas', 'sa', 'sarl', 'ag', 'aktiengesellschaft', 'company', 'products', 'specialites', 'ltd', 'llc', 'corp', 'corporation', 'limited', 'srl', 'spa', 'bv', 'nv', 'the', 'de', 'and']);
+function shortMfr(m) {
+  if (!m) return '';
+  const w = [];
+  for (const t of String(m).replace(/[.,&()®™]/g, ' ').split(/\s+/).filter(Boolean)) { const l = t.toLowerCase(); if (MFR_DROP.has(l) || w.some(x => x.toLowerCase() === l)) continue; w.push(t); }
+  return w.slice(0, 2).map(t => t.length > 3 && t === t.toUpperCase() ? t[0] + t.slice(1).toLowerCase() : t).join(' ') || String(m);
+}
+// Réception d'une livraison : fournisseur mémorisé 12 h, attribué aux produits scannés en entrée
+const recvSupplier = () => { const r = Settings.get('recv', null); return r && r.sup && Date.now() - r.at < 12 * 3600e3 ? r.sup : ''; };
+async function applyRecvSupplier(p) {
+  const sup = recvSupplier(); if (!sup || view !== 'scan' || scanMode !== 'in') return;
+  const cur = prodById(p.id) || p; if ((cur.supplier || '') === sup) return;
+  await Store.put('products', { ...cur, supplier: sup });
+}
+
+/* ---------- Attribution des fournisseurs en masse (par fabricant) ---------- */
+function showSuppliers(back) {
+  let onlyMissing = S.products.some(p => !p.supplier);
+  const sel = new Set();
+  const draw = () => {
+    const list = S.products.filter(p => !onlyMissing || !p.supplier);
+    const groups = new Map(); for (const p of list) { const k = shortMfr(p.manufacturer) || tr('Fabricant inconnu'); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(p); }
+    const keys = [...groups.keys()].sort((a, b) => (a === tr('Fabricant inconnu')) - (b === tr('Fabricant inconnu')) || a.localeCompare(b, 'fr'));
+    openSheet(`<h3>🏷️ Attribuer les fournisseurs</h3>
+      <p class="hint">Cochez des produits (ou un fabricant entier), puis choisissez le fournisseur chez qui vous les commandez.</p>
+      <label class="row" style="gap:8px;margin:6px 0 10px;font-weight:400"><input type="checkbox" id="fOnly" ${onlyMissing ? 'checked' : ''} style="width:20px;height:20px;padding:0;margin:0;accent-color:var(--pri)"> <span>Seulement les produits sans fournisseur</span></label>
+      ${keys.length ? keys.map((k, gi) => `<div class="card list" style="padding:6px 12px">
+        <label class="row" style="gap:8px;margin:4px 0;font-weight:700"><input type="checkbox" class="fg" data-g="${gi}" style="width:20px;height:20px;padding:0;margin:0;accent-color:var(--pri)"> <span class="notr">${esc(k)}</span> <span class="hint" style="font-weight:400">(${groups.get(k).length})</span></label>
+        ${groups.get(k).map(p => `<label class="item" style="gap:8px;padding:8px 2px"><input type="checkbox" class="fp" data-id="${p.id}" data-g="${gi}" ${sel.has(p.id) ? 'checked' : ''} style="width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--pri)">
+          <div class="grow"><div class="t" style="font-weight:500">${esc(p.name)}</div>${p.supplier ? `<div class="s">🏷️ <span class="notr">${esc(p.supplier)}</span></div>` : ''}</div></label>`).join('')}</div>`).join('')
+        : '<div class="empty">✅ Tous les produits ont un fournisseur.</div>'}
+      <div class="card" style="position:sticky;bottom:0;margin-bottom:0;box-shadow:0 -4px 12px rgba(0,0,0,.08)">
+        <label style="margin-top:0">Fournisseur</label><input id="fSup" list="fSupList" placeholder="ex. Henry Schein, Dentaltix…"><datalist id="fSupList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+        <div class="row" style="margin-top:8px"><button class="btn ghost" style="flex:1" id="fClose">Fermer</button><button class="btn" style="flex:1" id="fGo" disabled>Attribuer</button></div></div>`);
+    const upd = () => {
+      const b = $('#fGo'); b.disabled = !sel.size || !$('#fSup').value.trim();
+      b.textContent = sel.size ? (LANG === 'en' ? `Assign (${sel.size})` : `Attribuer (${sel.size})`) : tr('Attribuer');
+      document.querySelectorAll('#sheet .fg').forEach(g => { const ps = [...document.querySelectorAll(`#sheet .fp[data-g="${g.dataset.g}"]`)]; g.checked = ps.length && ps.every(x => x.checked); g.indeterminate = !g.checked && ps.some(x => x.checked); });
+    };
+    document.querySelectorAll('#sheet .fp').forEach(c => c.onchange = () => { c.checked ? sel.add(c.dataset.id) : sel.delete(c.dataset.id); upd(); });
+    document.querySelectorAll('#sheet .fg').forEach(g => g.onchange = () => { document.querySelectorAll(`#sheet .fp[data-g="${g.dataset.g}"]`).forEach(c => { c.checked = g.checked; g.checked ? sel.add(c.dataset.id) : sel.delete(c.dataset.id); }); upd(); });
+    $('#fOnly').onchange = e => { onlyMissing = e.target.checked; draw(); };
+    $('#fSup').oninput = upd;
+    $('#fClose').onclick = () => { closeSheet(); if (back) back(); else render(); };
+    $('#fGo').onclick = () => safe(async () => {
+      const sup = $('#fSup').value.trim(); if (!sup || !sel.size) return;
+      const ids = [...sel]; for (const id of ids) { const p = prodById(id); if (p) await Store.put('products', { ...p, supplier: sup }); }
+      sel.clear(); toast(LANG === 'en' ? `${ids.length} product(s) assigned to ${sup}` : `${ids.length} produit(s) attribué(s) à ${sup}`, 3000); draw();
+    });
+    upd();
+  };
+  draw();
+}
+
 function showOrder() {
   const items = orderItems(); if (!items.length) return toast('Rien à commander pour le moment');
   const st = new Map(items.map(x => [x.p.id, { on: true, qty: x.qty }]));
@@ -807,11 +872,12 @@ function showOrder() {
     ${keys.map((k, gi) => `<div class="card list" style="padding:8px 12px" data-g="${gi}">
       <div class="row" style="justify-content:space-between;align-items:baseline"><b>${esc(tr(k))}</b><span class="og" data-g="${gi}"></span></div>
       ${groups.get(k).map(x => `<div class="item" style="gap:8px" data-id="${x.p.id}"><input type="checkbox" class="oc" checked style="width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--pri)">
-        <div class="grow" style="min-width:0"><div class="t">${esc(x.p.name)}</div><div class="s"><span class="tag ${x.why === 'low' ? (x.tot ? 'amb' : 'red') : 'pri'}">${x.why === 'low' ? (x.tot ? tr('stock bas') : tr('rupture')) : '≈ J-' + x.c.left}</span> <span>stock</span> ${x.tot}${x.c ? ' · ' + fmtRate(x.c) : ''}${x.price != null ? ' · ' + eur(x.price) : ''}</div></div>
+        <div class="grow" style="min-width:0"><div class="t">${esc(x.p.name)}</div><div class="s"><span class="tag ${x.why === 'low' ? (x.tot ? 'amb' : 'red') : 'pri'}">${x.why === 'low' ? (x.tot ? tr('stock bas') : tr('rupture')) : '≈ J-' + x.c.left}</span> <span>stock</span> ${x.tot}${x.c ? ' · ' + fmtRate(x.c) : ''}${x.price != null ? ' · ' + eur(x.price) : ''}${k === NO_SUP && x.p.manufacturer ? ' · <span class="notr">' + esc(shortMfr(x.p.manufacturer)) + '</span>' : ''}</div></div>
         <input class="oq" type="number" min="0" inputmode="numeric" value="${x.qty}" style="width:64px;padding:8px;text-align:right;flex:none"></div>`).join('')}
       <div class="row" style="gap:6px;margin-top:8px"><button class="btn ghost" style="flex:1;padding:8px" data-mail="${gi}">✉️ <span>E-mail</span></button><button class="btn ghost" style="flex:1;padding:8px" data-copy="${gi}">📋 <span>Copier</span></button></div></div>`).join('')}
     <div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Montant estimatif</div><div class="val" id="oTot"></div></div></div>
     <p class="hint">Estimation à partir des prix connus (catalogue, saisis, référence ou web). Touchez un produit pour renseigner son fournisseur ou son prix.</p>
+    <button class="btn ghost block" id="oSup" style="margin-top:4px">🏷️ Attribuer les fournisseurs</button>
     <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:1" id="oClose">Fermer</button><button class="btn" style="flex:1" id="oCsv">Export CSV</button></div>`);
   const refresh = () => {
     keys.forEach((k, gi) => { const el = document.querySelector(`#sheet .og[data-g="${gi}"]`); if (el) el.innerHTML = amount(sumOf(groups.get(k))); });
@@ -843,6 +909,7 @@ function showOrder() {
     };
   });
   $('#oClose').onclick = closeSheet;
+  $('#oSup').onclick = () => showSuppliers(showOrder);
   $('#oCsv').onclick = () => {
     const num = v => v == null ? '' : String(Math.round(v * 100) / 100).replace('.', LANG === 'en' ? '.' : ',');
     const rows = [LANG === 'en' ? ['Supplier', 'Product', 'Code', 'Stock', 'Quantity', 'Unit price (€)', 'Amount (€)'] : ['Fournisseur', 'Produit', 'Code', 'Stock', 'Quantité', 'Prix unitaire (€)', 'Montant (€)']];
@@ -955,6 +1022,9 @@ function renderSettings() {
     <p class="hint" style="margin:4px 0 0">Bases publiques interrogées pour trouver le nom d'un produit scanné.</p>
     <div class="list"><div class="item"><span class="dot"></span><div class="grow"><div class="t">Base commune</div><div class="s">Noms partagés par les cabinets et noms officiels mémorisés</div></div><span class="tag ok" id="sharedCount">…</span></div></div>
     <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
+  <div class="card"><b>Fournisseurs</b>
+    <p class="hint">${S.products.filter(p => !p.supplier).length} <span>produit(s) sans fournisseur.</span> <span>Le fournisseur sert à regrouper la liste de commande.</span></p>
+    <button class="btn ghost block" id="sSup">🏷️ Attribuer les fournisseurs</button></div>
   <div class="card"><b>Catalogue produits</b>
     <p class="hint">${catalogSize()} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
     <label>Importer un fichier (.xlsx, .xls, .csv, .pdf)</label><input type="file" id="sCat" accept=".xlsx,.xls,.csv,.txt,.pdf,application/pdf">
@@ -986,6 +1056,7 @@ function renderSettings() {
     if (data?.error) return toast(data.error); $('#cCode').value = ''; toast('Code du cabinet modifié');
   }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
+  $('#sSup').onclick = () => showSuppliers();
   $('#sReo').onchange = e => { Settings.set('reorderDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sCov').onchange = e => { Settings.set('coverDays', Math.max(7, +e.target.value || 60)); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
