@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.24';
+const APP_VERSION = '2.25';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -343,6 +343,36 @@ function go(v) {
   render(); window.scrollTo(0, 0);
 }
 document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => go(b.dataset.v)));
+
+/* ---------- Douchette USB / Bluetooth (se comporte comme un clavier) ----------
+   Une douchette « tape » le code très vite puis Entrée : on capte cette rafale partout dans l'appli,
+   sans avoir à cliquer dans un champ. Une frappe humaine (plus lente) n'est pas interceptée. */
+const WEDGE_GAP = 100, WEDGE_MIN = 6;
+const wedge = { buf: '', t: 0 };
+let wedgeNoCam = false;
+const isField = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+document.addEventListener('keydown', e => {
+  const tgt = e.target, inManual = tgt && tgt.id === 'manualCode';
+  // Séparateur GS1 (FNC1) : envoyé par la plupart des douchettes sous la forme Ctrl+]
+  const gs = e.ctrlKey && !e.altKey && (e.code === 'BracketRight' || e.key === ']') || e.key === '\u001d';
+  if (inManual && gs) { e.preventDefault(); const i = tgt.selectionStart ?? tgt.value.length; tgt.value = tgt.value.slice(0, i) + '\u001d' + tgt.value.slice(tgt.selectionEnd ?? i); tgt.setSelectionRange(i + 1, i + 1); return; }
+  if (isField(tgt)) { wedge.buf = ''; return; }                // l'utilisateur tape dans un champ : on ne touche à rien
+  const now = performance.now();
+  if (now - wedge.t > WEDGE_GAP) wedge.buf = '';
+  wedge.t = now;
+  if (gs) { e.preventDefault(); wedge.buf += '\u001d'; return; }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    const code = wedge.buf; wedge.buf = '';
+    if (code.replace(/\u001d/g, '').length < WEDGE_MIN) return;
+    e.preventDefault();
+    if ($('#sheetBg').classList.contains('open')) return toast('Validez ou annulez la fiche en cours avant de scanner');
+    if (Store.isCloud() && !Store.session) return;               // écran de connexion
+    if (view !== 'scan') { wedgeNoCam = true; go('scan'); wedgeNoCam = false; }
+    onScan(code);
+    return;
+  }
+  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) wedge.buf += e.key;
+});
 function render() {
   updateBadge();
   const nb = $('#navAdmin'); if (nb) nb.hidden = !(Store.isCloud() && Store.isAdmin);
@@ -364,7 +394,7 @@ function renderScan() {
   <div id="reader">Caméra arrêtée</div>
   <div class="row"><button class="btn block" id="camBtn">Démarrer la caméra</button></div>
   <div class="card">
-    <label style="margin-top:0">Ou saisir / coller un code (douchette USB ou Bluetooth acceptée)</label>
+    <label style="margin-top:0">Ou saisir / coller un code — avec une douchette, scannez directement, sans cliquer</label>
     <div class="row"><input id="manualCode" placeholder="Code-barres…" autocomplete="off"><button class="btn" id="manualGo">OK</button></div>
     <p class="hint" style="margin-bottom:0">Pas de code sur l'emballage ? Ajoutez le produit depuis l'onglet Stock.</p>
   </div>`;
@@ -381,7 +411,7 @@ function renderScan() {
   const go2 = () => { const v = $('#manualCode').value; if (v.trim()) { $('#manualCode').value = ''; onScan(v); } };
   $('#manualGo').onclick = go2;
   $('#manualCode').addEventListener('keydown', e => { if (e.key === 'Enter') go2(); });
-  if (Settings.get('autoCam', true) && Settings.get('camOk')) startScan();
+  if (Settings.get('autoCam', true) && Settings.get('camOk') && !wedgeNoCam) startScan();
 }
 // Démarrages de caméra sérialisés : deux démarrages simultanés affichaient deux images côte à côte
 let camQueue = Promise.resolve();

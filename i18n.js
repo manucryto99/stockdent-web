@@ -16,7 +16,8 @@
     // Scanner
     '＋ Entrée en stock': '＋ Stock in', '－ Sortie': '－ Stock out', '＋ Entrée': '＋ In',
     'Caméra arrêtée': 'Camera off', 'Démarrer la caméra': 'Start camera', 'Arrêter la caméra': 'Stop camera',
-    'Ou saisir / coller un code (douchette USB ou Bluetooth acceptée)': 'Or type / paste a code (USB or Bluetooth scanner supported)',
+    'Ou saisir / coller un code — avec une douchette, scannez directement, sans cliquer': 'Or type / paste a code — with a barcode scanner, just scan, no need to click',
+    'Validez ou annulez la fiche en cours avant de scanner': 'Confirm or cancel the open sheet before scanning',
     'Code-barres…': 'Barcode…', 'OK': 'OK',
     "Pas de code sur l'emballage ? Ajoutez le produit depuis l'onglet Stock.": 'No code on the packaging? Add the product from the Stock tab.',
     'Lecteur indisponible (pas de connexion au premier lancement ?)': 'Scanner unavailable (no connection on first launch?)',
