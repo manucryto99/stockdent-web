@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.23';
+const APP_VERSION = '2.24';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -357,10 +357,10 @@ function renderScan() {
     <button class="in ${scanMode === 'in' ? 'on' : ''}" data-m="in">＋ Entrée en stock</button>
     <button class="out ${scanMode === 'out' ? 'on' : ''}" data-m="out">－ Sortie</button>
   </div>
-  <div class="card" id="recvCard" style="padding:8px 12px;margin-bottom:8px"${scanMode === 'in' ? '' : ' hidden'}>
-    <label style="margin-top:0">📦 Livraison de (facultatif)</label>
-    <div class="row"><input id="recvSup" list="recvList" placeholder="ex. Henry Schein" value="${esc(recvSupplier())}" autocomplete="off"><datalist id="recvList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>${recvSupplier() ? '<button class="btn ghost" id="recvClr" style="padding:8px 12px">✕</button>' : ''}</div>
-    <p class="hint" style="margin:4px 0 0">Les produits scannés en entrée seront rattachés à ce fournisseur jusqu'à la fermeture de l'appli.</p></div>
+  <div class="card" id="recvCard" style="padding:6px 10px;margin-bottom:8px"${scanMode === 'in' ? '' : ' hidden'}>
+    <div class="row" style="gap:8px;align-items:center"><span style="white-space:nowrap;font-size:14px;font-weight:600;flex:none">📦 Livraison de</span>
+      <input id="recvSup" list="recvList" placeholder="fournisseur (facultatif)" value="${esc(recvSupplier())}" autocomplete="off" style="padding:6px 10px;font-size:14px;flex:1;min-width:0"><datalist id="recvList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>${recvSupplier() ? '<button class="btn ghost" id="recvClr" style="padding:6px 10px">✕</button>' : ''}</div>
+    <div class="hint" style="margin:3px 0 0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Attribué aux produits scannés, jusqu'à la fermeture.</div></div>
   <div id="reader">Caméra arrêtée</div>
   <div class="row"><button class="btn block" id="camBtn">Démarrer la caméra</button></div>
   <div class="card">
