@@ -100,7 +100,7 @@
     'Cochez des produits (ou un fabricant entier), puis choisissez le fournisseur chez qui vous les commandez.': 'Tick products (or a whole manufacturer), then choose the supplier you order them from.',
     'Seulement les produits sans fournisseur': 'Only products without a supplier', '✅ Tous les produits ont un fournisseur.': '✅ All products have a supplier.',
     'produit(s) sans fournisseur.': 'product(s) without a supplier.', 'Le fournisseur sert à regrouper la liste de commande.': 'The supplier is used to group the order list.',
-    '📦 Livraison de (facultatif)': '📦 Delivery from (optional)', 'Les produits scannés en entrée seront rattachés à ce fournisseur (pendant 12 h).': 'Products scanned in will be linked to this supplier (for 12 h).',
+    '📦 Livraison de (facultatif)': '📦 Delivery from (optional)', "Les produits scannés en entrée seront rattachés à ce fournisseur jusqu'à la fermeture de l'appli.": 'Products scanned in will be linked to this supplier until you close the app.',
     'Liste de commande': 'Order list', '🛒 Liste de commande': '🛒 Order list', 'Fournisseur non renseigné': 'Supplier not set', 'Fournisseur': 'Supplier',
     'stock bas': 'low stock', 'rupture': 'out of stock', 'stock': 'stock', 'sans prix': 'without a price', 'E-mail': 'Email', 'Copier': 'Copy', 'Montant estimatif': 'Estimated amount',
     'Produits en stock bas ou dont la rupture est prévue sous': 'Products with low stock or expected to run out within', 'jours. Quantités suggérées pour couvrir': 'days. Suggested quantities cover',

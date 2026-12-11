@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.22';
+const APP_VERSION = '2.23';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -333,7 +333,7 @@ function showExpired() {
     <button class="btn danger block" style="margin-top:8px" id="xOut">Se déconnecter</button>`);
   $('#xCsv').onclick = exportStockCsv;
   $('#xRe').onclick = () => safe(enterCloud);
-  $('#xOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
+  $('#xOut').onclick = async () => { setRecvSupplier(''); await Store.sb.auth.signOut(); location.reload(); };
 }
 function go(v) {
   if (view === 'scan' && v !== 'scan') stopScan();
@@ -360,7 +360,7 @@ function renderScan() {
   <div class="card" id="recvCard" style="padding:8px 12px;margin-bottom:8px"${scanMode === 'in' ? '' : ' hidden'}>
     <label style="margin-top:0">📦 Livraison de (facultatif)</label>
     <div class="row"><input id="recvSup" list="recvList" placeholder="ex. Henry Schein" value="${esc(recvSupplier())}" autocomplete="off"><datalist id="recvList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>${recvSupplier() ? '<button class="btn ghost" id="recvClr" style="padding:8px 12px">✕</button>' : ''}</div>
-    <p class="hint" style="margin:4px 0 0">Les produits scannés en entrée seront rattachés à ce fournisseur (pendant 12 h).</p></div>
+    <p class="hint" style="margin:4px 0 0">Les produits scannés en entrée seront rattachés à ce fournisseur jusqu'à la fermeture de l'appli.</p></div>
   <div id="reader">Caméra arrêtée</div>
   <div class="row"><button class="btn block" id="camBtn">Démarrer la caméra</button></div>
   <div class="card">
@@ -374,9 +374,9 @@ function renderScan() {
     document.querySelectorAll('#view .seg button').forEach(x => x.classList.toggle('on', x.dataset.m === scanMode));
     $('#recvCard').hidden = scanMode !== 'in';
   });
-  $('#recvSup').oninput = e => { const v = e.target.value.trim(); Settings.set('recv', v ? { sup: v, at: Date.now() } : null); };
-  $('#recvSup').onchange = e => { const v = e.target.value.trim(); Settings.set('recv', v ? { sup: v, at: Date.now() } : null); if (v) toast(LANG === 'en' ? `Delivery from ${v}` : `Livraison ${v}`); };
-  $('#recvClr') && ($('#recvClr').onclick = () => { Settings.set('recv', null); $('#recvSup').value = ''; $('#recvClr').remove(); });
+  $('#recvSup').oninput = e => setRecvSupplier(e.target.value.trim());
+  $('#recvSup').onchange = e => { const v = e.target.value.trim(); setRecvSupplier(v); if (v) toast(LANG === 'en' ? `Delivery from ${v}` : `Livraison ${v}`); };
+  $('#recvClr') && ($('#recvClr').onclick = () => { setRecvSupplier(''); $('#recvSup').value = ''; $('#recvClr').remove(); });
   $('#camBtn').onclick = () => scanning ? stopScan(true) : startScan();
   const go2 = () => { const v = $('#manualCode').value; if (v.trim()) { $('#manualCode').value = ''; onScan(v); } };
   $('#manualGo').onclick = go2;
@@ -813,8 +813,9 @@ function shortMfr(m) {
   for (const t of String(m).replace(/[.,&()®™]/g, ' ').split(/\s+/).filter(Boolean)) { const l = t.toLowerCase(); if (MFR_DROP.has(l) || w.some(x => x.toLowerCase() === l)) continue; w.push(t); }
   return w.slice(0, 2).map(t => t.length > 3 && t === t.toUpperCase() ? t[0] + t.slice(1).toLowerCase() : t).join(' ') || String(m);
 }
-// Réception d'une livraison : fournisseur mémorisé 12 h, attribué aux produits scannés en entrée
-const recvSupplier = () => { const r = Settings.get('recv', null); return r && r.sup && Date.now() - r.at < 12 * 3600e3 ? r.sup : ''; };
+// Réception d'une livraison : fournisseur mémorisé seulement pour la session en cours (oublié à la fermeture de l'appli)
+const recvSupplier = () => { try { return sessionStorage.getItem('sd_recv') || ''; } catch { return ''; } };
+const setRecvSupplier = v => { try { v ? sessionStorage.setItem('sd_recv', v) : sessionStorage.removeItem('sd_recv'); } catch { } };
 async function applyRecvSupplier(p) {
   const sup = recvSupplier(); if (!sup || view !== 'scan' || scanMode !== 'in') return;
   const cur = prodById(p.id) || p; if ((cur.supplier || '') === sup) return;
@@ -1072,7 +1073,7 @@ function renderSettings() {
   }));
   $('#cDel') && ($('#cDel').onclick = () => safe(showDeleteAccount));
   $('#sOn') && ($('#sOn').onclick = () => { Settings.set('localOnly', false); location.reload(); });
-  $('#sOut') && ($('#sOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); });
+  $('#sOut') && ($('#sOut').onclick = async () => { setRecvSupplier(''); await Store.sb.auth.signOut(); location.reload(); });
   $('#sOff') && ($('#sOff').onclick = () => { if (confirm('Utiliser l\'appli en local sur ce téléphone (sans partage) ?')) { Settings.set('localOnly', true); location.reload(); } });
   $('#sPush') && ($('#sPush').onclick = () => safe(async () => {
     const d = JSON.parse(localStorage.getItem('sd_data') || '{}');
@@ -1462,7 +1463,7 @@ function showDeleteAccount() {
     if (!['SUPPRIMER', 'DELETE'].includes($('#dConf').value.trim().toUpperCase())) return toast('Tapez SUPPRIMER pour confirmer');
     const { data, error } = await Store.sb.rpc('delete_my_account'); if (error) throw error;
     if (data?.error) return toast(data.error, 5000);
-    await Store.sb.auth.signOut().catch(() => { });
+    setRecvSupplier(''); await Store.sb.auth.signOut().catch(() => { });
     localStorage.removeItem('sd_data'); alert('Votre compte a été supprimé.'); location.reload();
   });
 }
@@ -1621,7 +1622,7 @@ async function showClinicSetup(tab = 'join') {
       box.querySelectorAll('button').forEach(b => b.onclick = () => { $('#kName').value = b.dataset.n; box.innerHTML = ''; $('#kCode').focus(); });
     }), 350);
   };
-  $('#kOut').onclick = async () => { await Store.sb.auth.signOut(); location.reload(); };
+  $('#kOut').onclick = async () => { setRecvSupplier(''); await Store.sb.auth.signOut(); location.reload(); };
   $('#kGo').onclick = () => safe(async () => {
     const pick = $('#kPick') ? $('#kPick').value : '';
     const name = (pick && pick !== '__other' ? pick : $('#kName').value).trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
