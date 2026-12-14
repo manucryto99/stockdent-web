@@ -116,6 +116,13 @@ h2{font-size:15px;margin:18px 4px 6px;color:var(--mute);text-transform:uppercase
 </nav>
 <div class="sheet-bg" id="sheetBg"><div class="sheet" id="sheet"></div></div>
 <div id="toast"></div>
+<!-- Lecteur de codes de secours (ZXing-C++ WebAssembly) pour les navigateurs sans lecteur natif, notamment Safari sur iPhone.
+     Il ne s'installe que si le navigateur n'a pas déjà son propre BarcodeDetector (Chrome Android garde le sien). -->
+<script>window.__nativeBD = 'BarcodeDetector' in window;</script>
+<script src="vendor/barcode-polyfill.js"></script>
+<script>try { BarcodeDetectionAPI.prepareZXingModule({ overrides: { locateFile: (p, pre) => p.endsWith('.wasm') ? new URL('vendor/' + p, document.baseURI).href : pre + p }, fireImmediately: !window.__nativeBD }); } catch (e) { }
+  // Le lecteur de secours renvoie « code_39_extended » (HIBC en Code 39) : on le présente comme code_39, format attendu par html5-qrcode
+  if (!window.__nativeBD && window.BarcodeDetector) try { const d0 = BarcodeDetector.prototype.detect; BarcodeDetector.prototype.detect = async function (src) { const r = await d0.call(this, src); return r.map(x => x.format === 'code_39_extended' ? { ...x, boundingBox: x.boundingBox, cornerPoints: x.cornerPoints, rawValue: x.rawValue, format: 'code_39' } : x); }; } catch (e) { }</script>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="i18n.js"></script>
