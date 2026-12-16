@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.26';
+const APP_VERSION = '2.27';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -27,7 +27,7 @@ function sbConfig() {
 }
 
 /* ---------- Données : local ou Supabase ---------- */
-const S = { products: [], lots: [], movements: [], catalog: [], outs: [] };
+const S = { products: [], lots: [], movements: [], catalog: [], outs: [], suppliers: [] };
 const Store = {
   sb: null, session: null, clinic: null, isAdmin: false, catalogCount: 0,
   isCloud() { return !!this.sb; },
@@ -56,6 +56,7 @@ const Store = {
       if (m.error) throw m.error;
       S.products = p; S.lots = l; S.movements = m.data;
       S.outs = await this.outs();
+      try { const { data } = await this.sb.from('suppliers').select('*').order('name'); S.suppliers = data || []; } catch { S.suppliers = []; }
       S.catalog = [];
       try { const { data } = await this.sb.rpc('catalog_count'); this.catalogCount = data || 0; } catch { this.catalogCount = 0; }
     } else {
@@ -83,7 +84,7 @@ const Store = {
       out.push(...data); if (data.length < 1000) return out;
     }
   },
-  saveLocal() { localStorage.setItem('sd_data', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements.slice(0, 2000), catalog: S.catalog })); },
+  saveLocal() { localStorage.setItem('sd_data', JSON.stringify({ products: S.products, lots: S.lots, movements: S.movements.slice(0, 2000), catalog: S.catalog, suppliers: S.suppliers })); },
   // Enregistrement en masse (import de catalogue), clé = code
   async putMany(table, rows, key) {
     if (this.isCloud()) {
@@ -105,6 +106,7 @@ const Store = {
     const arr = S[table], i = arr.findIndex(x => x.id === row.id);
     if (table === 'movements') { if (i < 0) arr.unshift(row); } else if (i >= 0) arr[i] = row; else arr.push(row);
     if (!this.isCloud()) this.saveLocal();
+    if (table === 'products' && row.supplier && !supRow(row.supplier)) setTimeout(() => syncSuppliers(), 0);   // nouveau fournisseur → nouvelle ligne dans Réglages
   },
   async del(table, id) {
     if (this.isCloud()) { const { error } = await this.sb.from(table).delete().eq('id', id); if (error) throw error; }
@@ -139,6 +141,8 @@ function consumption(p) {
 }
 const fmtRate = c => { const w = c.perDay * 7; return w >= 1 ? `≈ ${(Math.round(w * 10) / 10).toLocaleString(LOC())} / ${LANG === 'en' ? 'wk' : 'sem.'}` : `≈ ${(Math.round(c.perDay * 30 * 10) / 10).toLocaleString(LOC())} / ${LANG === 'en' ? 'month' : 'mois'}`; };
 
+// Produit « en commande » : marqué depuis la liste de commande, effacé à la réception (ou au bout de 45 jours)
+const isOrdered = p => !!(p && p.ordered_at && Date.now() - new Date(p.ordered_at).getTime() < 45 * 864e5);
 function computeAlerts() {
   const t = todayISO(), wd = warnDays(), rd = reorderDays(), expired = [], soon = [], low = [], reorder = [];
   for (const l of S.lots) {
@@ -149,11 +153,11 @@ function computeAlerts() {
   }
   for (const p of S.products) {
     const tot = totalOf(p.id), min = p.min_qty ?? 1;
-    if (min > 0 && tot <= min) { low.push({ p, tot, min }); continue; }
-    if (tot > 0 && rd > 0) { const c = consumption(p); if (c && c.left <= rd) reorder.push({ p, tot, c }); }
+    if (min > 0 && tot <= min) { low.push({ p, tot, min, ordered: isOrdered(p) }); continue; }
+    if (tot > 0 && rd > 0 && !isOrdered(p)) { const c = consumption(p); if (c && c.left <= rd) reorder.push({ p, tot, c }); }
   }
   expired.sort((a, b) => a.d - b.d); soon.sort((a, b) => a.d - b.d); low.sort((a, b) => a.tot - b.tot); reorder.sort((a, b) => a.c.left - b.c.left);
-  return { expired, soon, low, reorder, count: expired.length + soon.length + low.length + reorder.length };
+  return { expired, soon, low, reorder, count: expired.length + soon.length + low.filter(x => !x.ordered).length + reorder.length };
 }
 /* ---------- Valorisation du stock (prix d'achat unitaire du produit) ---------- */
 const priceOf = p => (p && p.unit_price != null && p.unit_price !== '' && !isNaN(+p.unit_price)) ? +p.unit_price : null;
@@ -720,7 +724,8 @@ function showProduct(id, back) {
     <label>Catégorie <span class="sugg" id="eCatHint" hidden>✨ suggérée</span></label>${catSelect('eCat', p.category || '')}
     <div class="row"><div style="flex:1"><label>Alerte si stock ≤</label><input id="eMin" type="number" min="0" value="${p.min_qty ?? 1}"></div>
       <div style="flex:1"><label>Prix unitaire (€)</label><input id="ePrice" inputmode="decimal" placeholder="ex. 12,50" value="${priceOf(p) != null ? String(priceOf(p)).replace('.', LANG === 'en' ? '.' : ',') : ''}"></div></div>
-    ${p.manufacturer ? `<div class="hint" style="margin-top:6px">🏭 <span>Fabricant</span> : <span class="notr">${esc(shortMfr(p.manufacturer))}</span></div>` : ''}
+    ${p.manufacturer ? `<div class="hint" style="margin-top:6px">🏭 <span>Fabricant</span> : <span class="notr">${esc(shortMfr(p.manufacturer))}</span>${p.reference ? ` · <span>réf.</span> <span class="notr">${esc(p.reference)}</span>` : ''}</div>` : ''}
+    ${isOrdered(p) ? `<div class="hint" style="margin-top:6px">📦 <span>En commande depuis le</span> ${fmtDate(p.ordered_at.slice(0, 10))}${p.ordered_qty ? ' (' + p.ordered_qty + ')' : ''} · <a href="#" id="eUnord">↩︎ <span>Annuler</span></a></div>` : ''}
     <label>Fournisseur</label><input id="eSup" list="eSupList" placeholder="ex. Henry Schein, Dentaltix…" value="${esc(p.supplier || '')}"><datalist id="eSupList">${suppliers().map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     ${(() => { if (p._new) return ''; const c = consumption(p); return c ? `<div class="hint" style="margin-top:6px">📈 <span>Consommation</span> ${fmtRate(c)} (<span>sur</span> ${c.days} <span>jours</span>) · <span>stock pour</span> <b>≈ ${c.left} <span>jours</span></b></div>` : ''; })()}
     ${!p._new && priceOf(p) != null ? `<div class="hint" style="margin-top:6px">Valeur en stock : <b>${eur(valueOf(p))}</b> (${totalOf(p.id)} × ${eur(priceOf(p))})${priceSrcText(p) ? `<br><span>${p.price_source === 'web' ? '🔎' : '🔄'} ${priceSrcText(p)}</span>` : ''}</div>` : ''}
@@ -744,6 +749,7 @@ function showProduct(id, back) {
   $('#eName').oninput = eSuggest; if (!p.category) eSuggest();
   $('#cl').onclick = () => { closeSheet(); if (back) back(); };
   let eWebPrice = null;
+  $('#eUnord') && ($('#eUnord').onclick = e => { e.preventDefault(); safe(async () => { await Store.put('products', { ...prodById(p.id), ordered_at: null, ordered_qty: null }); updateBadge(); closeSheet(); showProduct(p.id, back); }); });
   $('#eWeb') && ($('#eWeb').onclick = () => safe(async () => {
     const b = $('#eWeb'); b.disabled = true; b.innerHTML = '<span class="spin">⏳</span> <span>Recherche en ligne…</span>';
     const res = await webQuery([{ code: p.code, name: $('#eName').value.trim() || p.name }]);
@@ -774,7 +780,8 @@ function showProduct(id, back) {
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
     const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
-    const row = { id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), supplier: $('#eSup').value.trim() || null, unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
+    const keep = Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith('_')));   // conserve fabricant, référence, « en commande »…
+    const row = { ...keep, id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), supplier: $('#eSup').value.trim() || null, unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
     const q = +$('#nQty').value || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
@@ -799,11 +806,11 @@ function renderAlerts() {
     lossCard(a),
     block('Périmés', a.expired, x => line('red', x.p.name, `Lot ${esc(x.l.lot || '—')} · périmé depuis le ${fmtDate(x.l.expiry)}`, `<span class="tag red">${x.l.qty} ex.</span>`, x.p.id)),
     block(`Périment sous ${warnDays()} jours`, a.soon, x => line('amb', x.p.name, `Lot ${esc(x.l.lot || '—')} · ${fmtDate(x.l.expiry)}`, `<span class="tag amb">J-${x.d}</span>`, x.p.id)),
-    block('Stock bas / à commander', a.low, x => line(x.tot ? 'amb' : 'red', x.p.name, x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock', `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id)),
+    block('Stock bas / à commander', a.low, x => line(x.ordered ? 'pri' : x.tot ? 'amb' : 'red', x.p.name, (x.tot ? `Plus que ${x.tot} exemplaire${x.tot > 1 ? 's' : ''} (seuil ${x.min})` : 'Rupture de stock') + (x.ordered ? ' · <span>📦 en commande</span>' : ''), x.ordered ? '<span class="tag pri">📦</span>' : `<span class="tag ${x.tot ? 'amb' : 'red'}">${x.tot}</span>`, x.p.id)),
     block(`À réapprovisionner (rupture prévue sous ${reorderDays()} jours)`, a.reorder, x => line('pri', x.p.name, `<span>Stock</span> : ${x.tot} · <span>consommation</span> ${fmtRate(x.c)}`, `<span class="tag pri">≈ J-${x.c.left}</span>`, x.p.id))
   ].join('') : '<div class="empty">✅ Aucune alerte.<br>Rien de périmé et aucun stock bas.</div>';
-  const nOrder = orderItems().length;
-  if (nOrder) $('#view').insertAdjacentHTML(a.count ? 'afterbegin' : 'beforeend', `<button class="btn block" id="shop" style="margin:4px 0 8px">🛒 <span>Liste de commande</span> (${nOrder})</button>`);
+  const nOrder = orderItems().length, nOn = S.products.filter(isOrdered).length;
+  if (nOrder || nOn) $('#view').insertAdjacentHTML(a.count ? 'afterbegin' : 'beforeend', `<button class="btn block" id="shop" style="margin:4px 0 8px">🛒 <span>Liste de commande</span> (${nOrder})${nOn ? ` · 📦 ${nOn}` : ''}</button>`);
   if (Store.isCloud() && Store.session && Store.clinic) {
     $('#view').insertAdjacentHTML('beforeend', `<h2>Évolution des alertes</h2><div class="card" style="padding:10px 12px">
       <div class="seg small" id="ahRange" style="margin:0 0 8px"><button data-r="30" class="u on">30 jours</button><button data-r="90" class="u">90 jours</button></div>
@@ -826,15 +833,43 @@ function renderAlerts() {
 // Produits en stock bas ou dont la rupture est prévue ; quantité suggérée pour couvrir N jours de consommation.
 function orderItems() {
   const a = computeAlerts(), cov = coverDays();
-  return [...a.low.map(x => ({ ...x, c: consumption(x.p), why: 'low' })), ...a.reorder.map(x => ({ ...x, min: x.p.min_qty ?? 1, why: 'reorder' }))].map(x => {
+  return [...a.low.filter(x => !x.ordered).map(x => ({ ...x, c: consumption(x.p), why: 'low' })), ...a.reorder.map(x => ({ ...x, min: x.p.min_qty ?? 1, why: 'reorder' }))].map(x => {
     const min = x.p.min_qty ?? 1;
     const target = x.c ? Math.max(Math.ceil(x.c.perDay * cov), min + 1) : Math.max(min * 2, 1);
     return { ...x, qty: Math.max(1, target - x.tot), price: priceOf(x.p) };
   });
 }
 const NO_SUP = 'Fournisseur non renseigné';
+// Principaux fournisseurs dentaires en ligne : préremplis à la première connexion du cabinet
+const DEFAULT_SUPPLIERS = [
+  { name: 'Henry Schein', url: 'https://www.henryschein.fr' }, { name: 'GACD', url: 'https://www.gacd.fr' },
+  { name: 'Mega Dental', url: 'https://www.megadental.fr' }, { name: 'Dentaltix', url: 'https://www.dentaltix.com/fr' },
+  { name: 'Doctor Strong', url: 'https://www.doctorstrong.fr' }, { name: 'Dental Click', url: 'https://www.dentalclick.fr' }];
+const supKey = n => (n || '').trim().toLowerCase();
+const supRow = n => S.suppliers.find(x => supKey(x.name) === supKey(n));
+// Crée une ligne fournisseur pour chaque nouveau nom (préremplis au premier passage, puis un par nouveau fournisseur)
+async function syncSuppliers() {
+  if (Store.isCloud() && (!Store.clinic || Store.clinic.access === 'expired')) return;
+  const first = !S.suppliers.length && !Settings.get('supSeeded_' + (Store.clinic?.id || 'local'));
+  const want = [...(first ? DEFAULT_SUPPLIERS : []), ...S.products.map(p => ({ name: (p.supplier || '').trim() })).filter(x => x.name)];
+  for (const w of want) {
+    if (supRow(w.name)) continue;
+    const d = DEFAULT_SUPPLIERS.find(x => supKey(x.name) === supKey(w.name));
+    try { await Store.put('suppliers', { id: uuid(), clinic_id: Store.clinic?.id || null, name: w.name, url: w.url || d?.url || null, search_url: null, email: null, updated_at: new Date().toISOString() }); } catch { }
+  }
+  if (first) Settings.set('supSeeded_' + (Store.clinic?.id || 'local'), 1);
+}
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+// Ce qu'on cherche sur le site : référence fabricant, sinon le nom sans la description longue
+const searchTerm = p => (p.reference || '').trim() || (p.name || '').split(/\s[–—-]\s/)[0].replace(/[®™]/g, '').trim();
+function searchUrl(sup, p) {
+  const q = searchTerm(p), r = sup ? supRow(sup) : null;
+  if (r?.search_url && r.search_url.includes('{q}')) return r.search_url.replace('{q}', encodeURIComponent(q));
+  const h = r?.url ? host(r.url) : '';
+  return 'https://www.google.com/search?q=' + encodeURIComponent((h ? 'site:' + h + ' ' : '') + q);
+}
 const supplierOf = p => (p.supplier || '').trim() || NO_SUP;
-const suppliers = () => [...new Set(S.products.map(p => (p.supplier || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+const suppliers = () => { const m = new Map(); for (const n of [...S.suppliers.map(x => x.name), ...S.products.map(p => (p.supplier || '').trim())]) if (n && !m.has(supKey(n))) m.set(supKey(n), n); return [...m.values()].sort((a, b) => a.localeCompare(b, 'fr')); };
 // « ULTRADENT PRODUCTS, INC. » → « Ultradent », « SEPTODONT SAS SPECIALITES SEPTODONT » → « Septodont »
 const MFR_DROP = new Set(['inc', 'gmbh', 'co', 'kg', 'sas', 'sa', 'sarl', 'ag', 'aktiengesellschaft', 'company', 'products', 'specialites', 'ltd', 'llc', 'corp', 'corporation', 'limited', 'srl', 'spa', 'bv', 'nv', 'the', 'de', 'and']);
 function shortMfr(m) {
@@ -846,10 +881,34 @@ function shortMfr(m) {
 // Réception d'une livraison : fournisseur mémorisé seulement pour la session en cours (oublié à la fermeture de l'appli)
 const recvSupplier = () => { try { return sessionStorage.getItem('sd_recv') || ''; } catch { return ''; } };
 const setRecvSupplier = v => { try { v ? sessionStorage.setItem('sd_recv', v) : sessionStorage.removeItem('sd_recv'); } catch { } };
+// Après une entrée en stock : fournisseur de la livraison en cours, et fin du statut « en commande »
 async function applyRecvSupplier(p) {
-  const sup = recvSupplier(); if (!sup || view !== 'scan' || scanMode !== 'in') return;
-  const cur = prodById(p.id) || p; if ((cur.supplier || '') === sup) return;
-  await Store.put('products', { ...cur, supplier: sup });
+  const cur = prodById(p.id) || p, upd = {};
+  const sup = recvSupplier(); if (sup && view === 'scan' && scanMode === 'in' && (cur.supplier || '') !== sup) upd.supplier = sup;
+  if (cur.ordered_at) { upd.ordered_at = null; upd.ordered_qty = null; }
+  if (Object.keys(upd).length) await Store.put('products', { ...cur, ...upd });
+}
+
+/* ---------- Réglages : sites de commande des fournisseurs ---------- */
+function supListHtml() {
+  const rows = [...S.suppliers].sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  if (!rows.length) return '<p class="hint">Aucun fournisseur pour le moment.</p>';
+  const nb = n => S.products.filter(p => supKey(p.supplier) === supKey(n)).length;
+  return rows.map(r => `<div class="supr" data-id="${r.id}" style="border-top:1px solid var(--line);padding:8px 0">
+    <div class="row" style="justify-content:space-between;align-items:baseline"><b class="notr">${esc(r.name)}</b><span class="hint" style="margin:0">${nb(r.name)} <span>produit(s)</span> · <a href="#" class="supMore">⚙︎ <span>options</span></a></span></div>
+    <input class="supUrl" type="url" inputmode="url" placeholder="https://… (site de commande)" value="${esc(r.url || '')}" style="margin-top:4px;padding:7px 10px;font-size:14px">
+    <div class="supOpt" hidden><label style="margin-top:6px">Recherche sur le site (facultatif, {q} = référence)</label><input class="supSearch" placeholder="ex. https://www.site.fr/recherche?q={q}" value="${esc(r.search_url || '')}" style="padding:7px 10px;font-size:14px">
+      <label style="margin-top:6px">E-mail de commande (facultatif)</label><input class="supMail" type="email" value="${esc(r.email || '')}" style="padding:7px 10px;font-size:14px"></div></div>`).join('');
+}
+function wireSupList() {
+  document.querySelectorAll('#supList .supr').forEach(el => {
+    const r = () => S.suppliers.find(x => x.id === el.dataset.id);
+    const save = (k, v) => safe(async () => { let val = v.trim() || null; if (val && k === 'url' && !/^https?:\/\//i.test(val)) val = 'https://' + val; await Store.put('suppliers', { ...r(), [k]: val, updated_at: new Date().toISOString() }); toast('Enregistré'); });
+    el.querySelector('.supUrl').onchange = e => save('url', e.target.value);
+    el.querySelector('.supSearch').onchange = e => save('search_url', e.target.value);
+    el.querySelector('.supMail').onchange = e => save('email', e.target.value);
+    el.querySelector('.supMore').onclick = e => { e.preventDefault(); const o = el.querySelector('.supOpt'); o.hidden = !o.hidden; };
+  });
 }
 
 /* ---------- Attribution des fournisseurs en masse (par fabricant) ---------- */
@@ -892,61 +951,95 @@ function showSuppliers(back) {
 }
 
 function showOrder() {
-  const items = orderItems(); if (!items.length) return toast('Rien à commander pour le moment');
+  const items = orderItems(), ordered = S.products.filter(isOrdered).sort((a, b) => (b.ordered_at || '').localeCompare(a.ordered_at || ''));
+  if (!items.length && !ordered.length) return toast('Rien à commander pour le moment');
   const st = new Map(items.map(x => [x.p.id, { on: true, qty: x.qty }]));
   const groups = new Map(); for (const x of items) { const k = supplierOf(x.p); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
   const keys = [...groups.keys()].sort((a, b) => (a === NO_SUP) - (b === NO_SUP) || a.localeCompare(b, 'fr'));
   const sumOf = arr => { let v = 0, miss = 0; for (const x of arr) { const s = st.get(x.p.id); if (!s.on || !s.qty) continue; if (x.price == null) miss++; else v += x.price * s.qty; } return { v, miss }; };
   const amount = ({ v, miss }) => !v && miss ? `<span class="hint">${miss} <span>sans prix</span></span>` : `${eur(v)}${miss ? ` <span class="hint">+ ${miss} <span>sans prix</span></span>` : ''}`;
+  const small = 'padding:7px 10px;font-size:13px';
   openSheet(`<h3>🛒 Liste de commande</h3>
-    <p class="hint"><span>Produits en stock bas ou dont la rupture est prévue sous</span> ${reorderDays()} <span>jours. Quantités suggérées pour couvrir</span> ${coverDays()} <span>jours de consommation (moyenne des 90 derniers jours) ; modifiables.</span></p>
-    ${keys.map((k, gi) => `<div class="card list" style="padding:8px 12px" data-g="${gi}">
-      <div class="row" style="justify-content:space-between;align-items:baseline"><b>${esc(tr(k))}</b><span class="og" data-g="${gi}"></span></div>
+    ${items.length ? `<p class="hint"><span>Produits en stock bas ou dont la rupture est prévue sous</span> ${reorderDays()} <span>jours. Quantités suggérées pour couvrir</span> ${coverDays()} <span>jours de consommation (moyenne des 90 derniers jours) ; modifiables.</span></p>` : '<p class="hint">Rien d\'autre à commander pour le moment.</p>'}
+    ${keys.map((k, gi) => { const r = k !== NO_SUP ? supRow(k) : null; return `<div class="card list" style="padding:8px 12px" data-g="${gi}">
+      <div class="row" style="justify-content:space-between;align-items:baseline"><b class="${k === NO_SUP ? '' : 'notr'}">${esc(k === NO_SUP ? tr(k) : k)}</b><span class="og" data-g="${gi}"></span></div>
       ${groups.get(k).map(x => `<div class="item" style="gap:8px" data-id="${x.p.id}"><input type="checkbox" class="oc" checked style="width:20px;height:20px;padding:0;margin:0;flex:none;accent-color:var(--pri)">
-        <div class="grow" style="min-width:0"><div class="t">${esc(x.p.name)}</div><div class="s"><span class="tag ${x.why === 'low' ? (x.tot ? 'amb' : 'red') : 'pri'}">${x.why === 'low' ? (x.tot ? tr('stock bas') : tr('rupture')) : '≈ J-' + x.c.left}</span> <span>stock</span> ${x.tot}${x.c ? ' · ' + fmtRate(x.c) : ''}${x.price != null ? ' · ' + eur(x.price) : ''}${k === NO_SUP && x.p.manufacturer ? ' · <span class="notr">' + esc(shortMfr(x.p.manufacturer)) + '</span>' : ''}</div></div>
-        <input class="oq" type="number" min="0" inputmode="numeric" value="${x.qty}" style="width:64px;padding:8px;text-align:right;flex:none"></div>`).join('')}
-      <div class="row" style="gap:6px;margin-top:8px"><button class="btn ghost" style="flex:1;padding:8px" data-mail="${gi}">✉️ <span>E-mail</span></button><button class="btn ghost" style="flex:1;padding:8px" data-copy="${gi}">📋 <span>Copier</span></button></div></div>`).join('')}
-    <div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Montant estimatif</div><div class="val" id="oTot"></div></div></div>
-    <p class="hint">Estimation à partir des prix connus (catalogue, saisis, référence ou web). Touchez un produit pour renseigner son fournisseur ou son prix.</p>
+        <div class="grow" style="min-width:0"><div class="t">${esc(x.p.name)}</div><div class="s"><span class="tag ${x.why === 'low' ? (x.tot ? 'amb' : 'red') : 'pri'}">${x.why === 'low' ? (x.tot ? tr('stock bas') : tr('rupture')) : '≈ J-' + x.c.left}</span> <span>stock</span> ${x.tot}${x.c ? ' · ' + fmtRate(x.c) : ''}${x.price != null ? ' · ' + eur(x.price) : ''}${x.p.reference ? ' · <span>réf.</span> <span class="notr">' + esc(x.p.reference) + '</span>' : ''}${k === NO_SUP && x.p.manufacturer ? ' · <span class="notr">' + esc(shortMfr(x.p.manufacturer)) + '</span>' : ''}</div></div>
+        <button class="btn ghost osr" title="Chercher sur le site" style="padding:6px 8px;flex:none">🔎</button>
+        <input class="oq" type="number" min="0" inputmode="numeric" value="${x.qty}" style="width:58px;padding:8px;text-align:right;flex:none"></div>`).join('')}
+      <div class="row" style="gap:6px;margin-top:8px">
+        ${k !== NO_SUP ? `<button class="btn" style="flex:1.4;${small}" data-site="${gi}">🌐 <span>${r?.url ? 'Ouvrir le site' : 'Ajouter le site'}</span></button>` : ''}
+        <button class="btn ghost" style="flex:1;${small}" data-copy="${gi}">📋 <span>Copier</span></button>
+        <button class="btn ghost" style="flex:1.2;${small}" data-done="${gi}">✅ <span>Commandé</span></button></div>
+      <div style="text-align:right;margin-top:4px"><a href="#" class="hint" style="font-size:12px" data-mail="${gi}">✉️ <span>par e-mail</span></a></div></div>`; }).join('')}
+    ${items.length ? `<div class="card valcard"><div class="grow"><div class="hint" style="margin:0">Montant estimatif</div><div class="val" id="oTot"></div></div></div>
+    <p class="hint">🌐 ouvre le site du fournisseur et copie la liste. 🔎 cherche le produit sur ce site (sa référence est copiée). ✅ passe les produits cochés « en commande » jusqu'à leur réception.</p>` : ''}
+    ${ordered.length ? `<h4 style="margin:14px 0 6px">📦 En commande (${ordered.length})</h4><div class="card list" style="padding:4px 12px">${ordered.map(p => `<div class="item" style="gap:8px"><div class="grow"><div class="t">${esc(p.name)}</div><div class="s">${p.ordered_qty ? p.ordered_qty + ' · ' : ''}<span class="notr">${esc(p.supplier || '')}</span>${p.supplier ? ' · ' : ''}<span>le</span> ${fmtDate(p.ordered_at.slice(0, 10))}</div></div><button class="btn ghost oun" data-id="${p.id}" style="${small}">↩︎ <span>Annuler</span></button></div>`).join('')}</div>
+      <p class="hint">Ils sortent de cette liste dès que la livraison est scannée en entrée.</p>` : ''}
     <button class="btn ghost block" id="oSup" style="margin-top:4px">🏷️ Attribuer les fournisseurs</button>
-    <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:1" id="oClose">Fermer</button><button class="btn" style="flex:1" id="oCsv">Export CSV</button></div>`);
+    <div class="row" style="margin-top:10px"><button class="btn ghost" style="flex:1" id="oClose">Fermer</button>${items.length ? '<button class="btn" style="flex:1" id="oCsv">Export CSV</button>' : ''}</div>`);
   const refresh = () => {
     keys.forEach((k, gi) => { const el = document.querySelector(`#sheet .og[data-g="${gi}"]`); if (el) el.innerHTML = amount(sumOf(groups.get(k))); });
-    $('#oTot').innerHTML = amount(sumOf(items));
+    $('#oTot') && ($('#oTot').innerHTML = amount(sumOf(items)));
   };
+  const copy = async (t, msg) => { try { await navigator.clipboard.writeText(t); if (msg) toast(msg, 3500); return true; } catch { return false; } };
   document.querySelectorAll('#sheet .item[data-id]').forEach(row => {
-    const s = st.get(row.dataset.id);
+    const s = st.get(row.dataset.id), x = items.find(i => i.p.id === row.dataset.id);
     row.querySelector('.oc').onchange = e => { s.on = e.target.checked; row.style.opacity = s.on ? 1 : .45; refresh(); };
     row.querySelector('.oq').oninput = e => { s.qty = Math.max(0, Math.floor(+e.target.value || 0)); refresh(); };
     row.querySelector('.grow').onclick = () => showProduct(row.dataset.id, showOrder);
+    row.querySelector('.osr').onclick = () => { const q = searchTerm(x.p); copy(q, (LANG === 'en' ? 'Copied: ' : 'Copié : ') + q); window.open(searchUrl(x.p.supplier, x.p), '_blank', 'noopener'); };
   });
-  const textOf = k => {
-    const lines = groups.get(k).filter(x => st.get(x.p.id).on && st.get(x.p.id).qty).map(x => `- ${st.get(x.p.id).qty} × ${x.p.name}${x.p.code ? ' (' + x.p.code + ')' : ''}`);
-    return lines.length ? lines.join('\n') : '';
-  };
+  const sel = k => groups.get(k).filter(x => st.get(x.p.id).on && st.get(x.p.id).qty);
+  const textOf = k => sel(k).map(x => `- ${st.get(x.p.id).qty} × ${x.p.name}${x.p.reference ? ' — réf. ' + x.p.reference : ''}${x.p.code ? ' (' + x.p.code + ')' : ''}`).join('\n');
   keys.forEach((k, gi) => {
-    document.querySelector(`#sheet [data-copy="${gi}"]`).onclick = async () => {
+    const $g = a => document.querySelector(`#sheet [data-${a}="${gi}"]`);
+    $g('copy').onclick = async () => {
       const t = textOf(k); if (!t) return toast('Aucun produit sélectionné');
       const full = tr('Commande') + (k !== NO_SUP ? ' — ' + k : '') + '\n' + t;
-      try { await navigator.clipboard.writeText(full); toast('Liste copiée'); } catch { prompt(tr('Copiez la liste :'), full); }
+      if (!await copy(full, tr('Liste copiée'))) prompt(tr('Copiez la liste :'), full);
     };
-    document.querySelector(`#sheet [data-mail="${gi}"]`).onclick = () => {
+    $g('site') && ($g('site').onclick = () => safe(async () => {
+      let r = supRow(k);
+      if (!r?.url) {
+        let u = (prompt(tr('Adresse du site de commande de') + ' ' + k + ' :', 'https://') || '').trim();
+        if (!u || u === 'https://') return;
+        if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+        r = { ...(r || { id: uuid(), clinic_id: Store.clinic?.id || null, name: k, search_url: null, email: null }), url: u, updated_at: new Date().toISOString() };
+        await Store.put('suppliers', r);
+        $g('site').innerHTML = '🌐 <span>' + tr('Ouvrir le site') + '</span>';
+      }
+      const t = textOf(k); if (t) await copy(tr('Commande') + ' — ' + k + '\n' + t, tr('Liste copiée : connectez-vous puis utilisez 🔎 ou la commande rapide du site'));
+      window.open(r.url, '_blank', 'noopener');
+    }));
+    $g('done').onclick = () => safe(async () => {
+      const xs = sel(k); if (!xs.length) return toast('Aucun produit sélectionné');
+      const now = new Date().toISOString();
+      for (const x of xs) await Store.put('products', { ...prodById(x.p.id), ordered_at: now, ordered_qty: st.get(x.p.id).qty });
+      toast(LANG === 'en' ? `${xs.length} product(s) marked as ordered` : `${xs.length} produit(s) marqué(s) « en commande »`, 3000); updateBadge(); showOrder();
+    });
+    $g('mail').onclick = e => {
+      e.preventDefault();
       const t = textOf(k); if (!t) return toast('Aucun produit sélectionné');
-      const em = Settings.get('supEmails', {}); let to = k !== NO_SUP ? em[k] : '';
-      if (k !== NO_SUP && to === undefined) { to = (prompt(tr('Adresse e-mail de commande de') + ' ' + k + ' ' + tr('(facultatif, mémorisée)'), '') || '').trim(); Settings.set('supEmails', { ...em, [k]: to }); }
+      let r = k !== NO_SUP ? supRow(k) : null, to = r?.email || '';
+      if (k !== NO_SUP && !to) { to = (prompt(tr('Adresse e-mail de commande de') + ' ' + k + ' ' + tr('(facultatif, mémorisée)'), '') || '').trim(); if (to) safe(() => Store.put('suppliers', { ...(r || { id: uuid(), clinic_id: Store.clinic?.id || null, name: k, url: null, search_url: null }), email: to, updated_at: new Date().toISOString() })); }
       const cab = Store.clinic?.name || 'StockDent';
       const body = (LANG === 'en' ? 'Hello,\n\nPlease find our order below:\n\n' : 'Bonjour,\n\nVoici notre commande :\n\n') + t + (LANG === 'en' ? '\n\nCould you confirm prices and delivery time?\n\nKind regards,\n' : '\n\nMerci de nous confirmer les prix et le délai de livraison.\n\nCordialement,\n') + cab;
       location.href = `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent((LANG === 'en' ? 'Order — ' : 'Commande — ') + cab)}&body=${encodeURIComponent(body)}`;
     };
   });
-  $('#oClose').onclick = closeSheet;
+  document.querySelectorAll('#sheet .oun').forEach(b => b.onclick = () => safe(async () => {
+    const p = prodById(b.dataset.id); if (p) await Store.put('products', { ...p, ordered_at: null, ordered_qty: null });
+    updateBadge(); showOrder();
+  }));
+  $('#oClose').onclick = () => { closeSheet(); render(); };
   $('#oSup').onclick = () => showSuppliers(showOrder);
-  $('#oCsv').onclick = () => {
+  $('#oCsv') && ($('#oCsv').onclick = () => {
     const num = v => v == null ? '' : String(Math.round(v * 100) / 100).replace('.', LANG === 'en' ? '.' : ',');
-    const rows = [LANG === 'en' ? ['Supplier', 'Product', 'Code', 'Stock', 'Quantity', 'Unit price (€)', 'Amount (€)'] : ['Fournisseur', 'Produit', 'Code', 'Stock', 'Quantité', 'Prix unitaire (€)', 'Montant (€)']];
-    for (const k of keys) for (const x of groups.get(k)) { const s = st.get(x.p.id); if (!s.on || !s.qty) continue; rows.push([tr(k), x.p.name, x.p.code || '', x.tot, s.qty, num(x.price), x.price == null ? '' : num(x.price * s.qty)]); }
-    download('commande-' + todayISO() + '.csv', '\ufeff' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
-  };
+    const rows = [LANG === 'en' ? ['Supplier', 'Product', 'Reference', 'Code', 'Stock', 'Quantity', 'Unit price (€)', 'Amount (€)'] : ['Fournisseur', 'Produit', 'Référence', 'Code', 'Stock', 'Quantité', 'Prix unitaire (€)', 'Montant (€)']];
+    for (const k of keys) for (const x of groups.get(k)) { const s = st.get(x.p.id); if (!s.on || !s.qty) continue; rows.push([tr(k), x.p.name, x.p.reference || '', x.p.code || '', x.tot, s.qty, num(x.price), x.price == null ? '' : num(x.price * s.qty)]); }
+    download('commande-' + todayISO() + '.csv', '﻿' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n'), 'text/csv');
+  });
   refresh();
 }
 
@@ -1054,7 +1147,10 @@ function renderSettings() {
     <div class="list"><div class="item"><span class="dot"></span><div class="grow"><div class="t">Base commune</div><div class="s">Noms partagés par les cabinets et noms officiels mémorisés</div></div><span class="tag ok" id="sharedCount">…</span></div></div>
     <div class="list" id="dbStatus"><div class="hint" style="padding:8px 0">Vérification…</div></div></div>` : ''}
   <div class="card"><b>Fournisseurs</b>
-    <p class="hint">${S.products.filter(p => !p.supplier).length} <span>produit(s) sans fournisseur.</span> <span>Le fournisseur sert à regrouper la liste de commande.</span></p>
+    <p class="hint"><span>Adresse du site de commande de chaque fournisseur, utilisée par la liste de commande (🌐). Un nouveau fournisseur ajoute une ligne ici.</span></p>
+    <div id="supList">${supListHtml()}</div>
+    <div class="row" style="gap:6px;margin-top:8px"><input id="supNew" placeholder="Nouveau fournisseur" style="flex:1;min-width:0"><button class="btn ghost" id="supAdd" style="padding:8px 12px">＋</button></div>
+    <p class="hint">${S.products.filter(p => !p.supplier).length} <span>produit(s) sans fournisseur.</span></p>
     <button class="btn ghost block" id="sSup">🏷️ Attribuer les fournisseurs</button></div>
   <div class="card"><b>Catalogue produits</b>
     <p class="hint">${catalogSize()} référence(s). Les noms trouvés automatiquement y sont mémorisés. Importez une liste fournisseur (Excel, CSV ou PDF avec des codes-barres et des désignations) pour que les produits soient reconnus dès le premier scan.</p>
@@ -1088,6 +1184,13 @@ function renderSettings() {
   }));
   $('#sDays').onchange = e => { Settings.set('warnDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sSup').onclick = () => showSuppliers();
+  wireSupList();
+  $('#supAdd').onclick = () => safe(async () => {
+    const n = $('#supNew').value.trim(); if (!n) return; if (supRow(n)) return toast('Ce fournisseur existe déjà');
+    const d = DEFAULT_SUPPLIERS.find(x => supKey(x.name) === supKey(n));
+    await Store.put('suppliers', { id: uuid(), clinic_id: Store.clinic?.id || null, name: n, url: d?.url || null, search_url: null, email: null, updated_at: new Date().toISOString() });
+    $('#supNew').value = ''; $('#supList').innerHTML = supListHtml(); wireSupList();
+  });
   $('#sReo').onchange = e => { Settings.set('reorderDays', Math.max(0, +e.target.value || 0)); updateBadge(); };
   $('#sCov').onchange = e => { Settings.set('coverDays', Math.max(7, +e.target.value || 60)); };
   $('#sAuto').onchange = e => Settings.set('autoCam', e.target.checked);
@@ -1576,6 +1679,7 @@ async function enterCloud() {
   if (!Store.clinic) return showClinicSetup();
   closeSheet(); render();
   if (Store.clinic.access === 'expired') return showExpired();
+  syncSuppliers();
   dailyNotify(); watchSources();
 }
 function showLogin(mode = 'in') {
@@ -1701,7 +1805,7 @@ function setLang(l) { Settings.set('lang', l); location.reload(); }
   else if (Store.isCloud() && !Store.session) showLogin();
   else if (Store.isCloud() && !Store.clinic) showClinicSetup();
   else if (Store.isCloud() && Store.clinic.access === 'expired') showExpired();
-  else { dailyNotify(); watchSources(); setTimeout(() => autoPrices(), 1500); }
+  else { dailyNotify(); watchSources(); safe(syncSuppliers); setTimeout(() => autoPrices(), 1500); }
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Store.isCloud() && Store.session && Store.clinic && !$('#sheetBg').classList.contains('open'))
       safe(async () => { await Store.load(); if (view !== 'scan') render(); else updateBadge(); });

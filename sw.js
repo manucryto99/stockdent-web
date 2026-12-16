@@ -1,5 +1,5 @@
 /* StockDent — service worker : appli utilisable hors connexion (mode local) */
-const CACHE = 'stockdent-v45';
+const CACHE = 'stockdent-v46';
 const SHELL = ['./', 'index.html', 'app.js', 'parser.js', 'categories.js', 'help.js', 'legal.html', 'i18n.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/logo.svg', 'vendor/barcode-polyfill.js', 'vendor/zxing_reader.wasm'];
 
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())); });
