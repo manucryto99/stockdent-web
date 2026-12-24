@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "Tests des parcours essentiels de StockDent",
+  "scripts": { "test": "node parcours.js" },
+  "devDependencies": { "@supabase/supabase-js": "^2", "html5-qrcode": "2.3.8", "playwright": "^1" }
+}
