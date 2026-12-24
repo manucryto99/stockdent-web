@@ -1,6 +1,6 @@
 /* StockDent — gestion de stock de matériel dentaire */
 'use strict';
-const APP_VERSION = '2.27';
+const APP_VERSION = '2.28';
 const PRICE_CLINIC = 15;          // abonnement mensuel par cabinet (€)
 const PRICE_YEAR = 150;           // abonnement annuel par cabinet (€) : 2 mois offerts
 const SUPPORT_EMAIL = 'manu1999@gmail.com';   // adresse de contact affichée aux cabinets
@@ -42,6 +42,7 @@ const Store = {
     }
   },
   async load() {
+    consCache = null;                                          // consommation recalculée avec les données fraîches
     if (this.isCloud()) {
       if (!this.session) return;
       const { data: cl, error: ce } = await this.sb.rpc('my_clinic');
@@ -102,7 +103,18 @@ const Store = {
     S[table] = []; if (!this.isCloud()) this.saveLocal();
   },
   async put(table, row) {
-    if (this.isCloud()) { const { error } = await this.sb.from(table).upsert(row); if (error) throw error; }
+    if (this.isCloud()) {
+      // Produit existant : on n'envoie que les champs modifiés, pour ne pas écraser ce qu'un collègue vient de changer
+      const old = table === 'products' && prodById(row.id);
+      if (old) {
+        const diff = Object.fromEntries(Object.entries(row).filter(([k, v]) => (v ?? null) !== (old[k] ?? null)));
+        if (Object.keys(diff).length) {
+          const { data, error } = await this.sb.from(table).update(diff).eq('id', row.id).select(); if (error) throw error;
+          if (!data.length) throw new Error('Produit introuvable : il a peut-être été supprimé par un collègue');
+          row = data[0];
+        }
+      } else { const { error } = await this.sb.from(table).upsert(row); if (error) throw error; }
+    }
     const arr = S[table], i = arr.findIndex(x => x.id === row.id);
     if (table === 'movements') { if (i < 0) arr.unshift(row); } else if (i >= 0) arr[i] = row; else arr.push(row);
     if (!this.isCloud()) this.saveLocal();
@@ -213,8 +225,8 @@ async function autoPrices(verbose) {
   const { data, error } = await Store.sb.rpc('ref_prices', { p_codes: [...new Set(cand.map(p => p.code))] });
   if (error || !Array.isArray(data)) { if (verbose) toast('Récupération des prix impossible pour le moment'); return 0; }
   const by = new Map(data.map(r => [r.code, r])); let n = 0;
-  for (const p of cand) {
-    const r = by.get(p.code); if (!r) continue;
+  for (const { id } of cand) {
+    const p = prodById(id), r = p && by.get(p.code); if (!r || p.price_source === 'manuel' && priceOf(p) != null) continue;
     const pr = Math.round(+r.price * 100) / 100;
     if (priceOf(p) === pr && p.price_source === r.source) continue;
     await Store.put('products', { ...p, unit_price: pr, price_source: r.source }); n++;
@@ -266,36 +278,73 @@ function productStatus(p) {
   return ['', 'OK'];
 }
 
+// Le stock est déjà modifié quand on écrit l'historique : un échec ici ne doit pas faire recommencer (et compter deux fois) le mouvement
 async function logMove(type, p, lot, expiry, qty, note) {
   if (type === 'out') { S.outs.push({ product_id: p.id, qty, at: new Date().toISOString() }); consCache = null; }
-  await Store.put('movements', {
+  const row = {
     id: uuid(), at: new Date().toISOString(), type, product_id: p.id, product_name: p.name,
     lot: lot || null, expiry: expiry || null, qty, user_name: Settings.get('user', '') || Store.clinic?.display_name || null, note: note || null
-  });
+  };
+  for (let i = 1; ; i++) {
+    try { return await Store.put('movements', row); }
+    catch (e) { if (i === 3) { console.error(e); setTimeout(() => toast('Stock à jour, mais mouvement non inscrit dans l\'historique', 4000), 2600); return; } }
+    await new Promise(ok => setTimeout(ok, 400 * i));
+  }
+}
+/* Plusieurs téléphones peuvent modifier le même stock : on relit les lots du produit avant d'écrire,
+   et l'écriture n'est acceptée que si la quantité n'a pas changé entre-temps (sinon on relit et on recommence). */
+const LOT_TRIES = 8, lotBusy = () => new Error('Stock modifié au même moment sur un autre appareil : réessayez');
+async function refreshLots(pid) {
+  if (!Store.isCloud()) return;
+  const { data, error } = await Store.sb.from('lots').select('*').eq('product_id', pid); if (error) throw error;
+  S.lots = S.lots.filter(l => l.product_id !== pid).concat(data);
+}
+async function changeLot(l, delta) {
+  const qty = l.qty + delta, row = { ...l, qty, updated_at: new Date().toISOString() };
+  if (!Store.isCloud()) { await (qty > 0 ? Store.put('lots', row) : Store.del('lots', l.id)); return true; }
+  const t = Store.sb.from('lots');
+  const { data, error } = await (qty > 0 ? t.update({ qty, updated_at: row.updated_at }) : t.delete()).eq('id', l.id).eq('qty', l.qty).select('id');
+  if (error) throw error;
+  if (!data.length) return false;
+  S.lots = qty > 0 ? S.lots.map(x => x.id === l.id ? row : x) : S.lots.filter(x => x.id !== l.id);
+  return true;
 }
 async function stockIn(p, lot, expiry, qty) {
   lot = lot || null; expiry = expiry || null;
-  const ex = S.lots.find(l => l.product_id === p.id && (l.lot || null) === lot && (l.expiry || null) === expiry);
-  const row = ex ? { ...ex, qty: ex.qty + qty } : { id: uuid(), product_id: p.id, lot, expiry, qty };
-  row.updated_at = new Date().toISOString();
-  await Store.put('lots', row);
-  await logMove('in', p, lot, expiry, qty);
-  await applyRecvSupplier(p);
-}
-async function stockOut(p, lot, qty) {
-  let cands = lotsOf(p.id);
-  if (lot) { const same = cands.filter(l => l.lot === lot); if (same.length) cands = same.concat(cands.filter(l => l.lot !== lot)); }
-  const avail = cands.reduce((s, l) => s + l.qty, 0);
-  if (avail === 0) throw new Error('Plus aucun exemplaire en stock pour ce produit');
-  let rest = Math.min(qty, avail);
-  for (const l of cands) {
-    if (!rest) break;
-    const take = Math.min(rest, l.qty); rest -= take;
-    if (l.qty - take <= 0) await Store.del('lots', l.id);
-    else await Store.put('lots', { ...l, qty: l.qty - take, updated_at: new Date().toISOString() });
-    await logMove('out', p, l.lot, l.expiry, take);
+  for (let i = 0; ; i++) {
+    if (i === LOT_TRIES) throw lotBusy();
+    await refreshLots(p.id);
+    const ex = S.lots.find(l => l.product_id === p.id && (l.lot || null) === lot && (l.expiry || null) === expiry);
+    if (!ex) { await Store.put('lots', { id: uuid(), product_id: p.id, lot, expiry, qty, updated_at: new Date().toISOString() }); break; }
+    if (await changeLot(ex, qty)) break;
   }
-  return Math.min(qty, avail);
+  await logMove('in', p, lot, expiry, qty);
+  try { await applyRecvSupplier(p); } catch (e) { console.error(e); }   // secondaire : l'entrée en stock est déjà faite
+}
+// Sortie : le lot scanné d'abord, puis le plus proche de la péremption ; lotId limite la sortie à ce lot (fiche produit)
+async function stockOut(p, lot, qty, { lotId, note } = {}) {
+  let done = 0, tries = 0;
+  await refreshLots(p.id);
+  while (done < qty) {
+    const cands = lotsOf(p.id).filter(l => !lotId || l.id === lotId), l = (lot && cands.find(x => x.lot === lot)) || cands[0];
+    if (!l) break;
+    const take = Math.min(qty - done, l.qty);
+    if (await changeLot(l, -take)) { done += take; await logMove('out', p, l.lot, l.expiry, take, note); }
+    else { if (++tries === LOT_TRIES) throw lotBusy(); await refreshLots(p.id); }
+  }
+  if (!done) throw new Error('Plus aucun exemplaire en stock pour ce produit');
+  return done;
+}
+// Nouveau produit ; si un collègue vient d'enregistrer le même code, on reprend sa fiche
+async function createProduct(prod) {
+  try { await Store.put('products', prod); return prod; }
+  catch (e) {
+    if (e.code !== '23505' || !prod.code || !Store.isCloud()) throw e;
+    const { data, error } = await Store.sb.from('products').select('*').eq('code', prod.code).maybeSingle();
+    if (error || !data) throw e;
+    if (!prodById(data.id)) S.products.push(data);
+    return data;
+  }
 }
 
 /* ---------- UI de base ---------- */
@@ -306,6 +355,8 @@ function closeSheet() { $('#sheetBg').classList.remove('open'); $('#sheet').inne
 const sheetLocked = () => Store.isCloud() && (Store.recovery || !Store.session || !Store.clinic || Store.clinic.access === 'expired');
 $('#sheetBg').addEventListener('click', e => { if (e.target.id === 'sheetBg' && !sheetLocked()) { closeSheet(); if (view === 'scan') resumeScan(); } });
 async function safe(fn) { try { return await fn(); } catch (e) { console.error(e); toast('Erreur : ' + (e.message || e), 4000); } }
+// Comme safe(), en ignorant les appuis répétés tant que l'action du bouton n'est pas terminée
+const once = (el, fn) => async () => { if (el.disabled) return; el.disabled = true; try { return await safe(fn); } finally { el.disabled = false; } };
 
 function updateBadge() {
   const n = computeAlerts().count, b = $('#badge');
@@ -608,7 +659,7 @@ function showScanSheet() {
     ${p || isIn ? `<label>Quantité</label>
     <div class="stepper"><button id="qm">−</button><input id="pQty" type="number" min="1" value="${P.qty}"><button id="qp">+</button>
       ${p ? `<span class="hint">En stock : <b>${totalOf(p.id)}</b></span>` : ''}</div>` : ''}
-    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif) <span class="sugg" id="pPriceHint"${P.autoSrc && P.price === P.autoPrice ? '' : ' hidden'}>${autoHint(P.autoSrc)}</span></label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
+    ${isIn ? `<label>Prix d'achat unitaire (€, facultatif) <span class="sugg" id="pPriceHint"${P.autoSrc && P.price === P.autoPrice ? '' : ' hidden'}>${autoHint(P.autoSrc)}</span></label><input id="pPrice" inputmode="decimal" placeholder="ex. 12,50" value="${P.price != null && !Number.isNaN(P.price) ? String(P.price).replace('.', LANG === 'en' ? '.' : ',') : ''}">` : ''}
     <div class="row" style="margin-top:16px"><button class="btn ghost" style="flex:1" id="cancel">Annuler</button>
     ${p || isIn ? `<button class="btn" style="flex:2" id="ok">${isIn ? 'Ajouter au stock' : 'Retirer du stock'}</button>` : ''}</div>
 `);
@@ -621,8 +672,8 @@ function showScanSheet() {
   });
   const keep = () => {
     const g = id => $(id) && $(id).value;
-    if ($('#pName')) P.name = g('#pName'); if ($('#pCat')) P.cat = g('#pCat') === '__new' ? '' : g('#pCat'); if ($('#pMin')) P.min = +g('#pMin');
-    if ($('#pLot')) P.lot = g('#pLot').trim(); if ($('#pExp')) P.expiry = g('#pExp'); if ($('#pQty')) P.qty = Math.max(1, +g('#pQty') || 1);
+    if ($('#pName')) P.name = g('#pName'); if ($('#pCat')) P.cat = g('#pCat') === '__new' ? '' : g('#pCat'); if ($('#pMin')) P.min = Math.max(0, Math.floor(+g('#pMin')) || 0);
+    if ($('#pLot')) P.lot = g('#pLot').trim(); if ($('#pExp')) P.expiry = g('#pExp'); if ($('#pQty')) P.qty = Math.max(1, Math.floor(+g('#pQty')) || 1);
     if ($('#pPrice')) P.price = parsePrice(g('#pPrice'));
   };
   document.querySelectorAll('#sheet .seg button').forEach(b => b.onclick = () => { keep(); P.mode = b.dataset.m; showScanSheet(); });
@@ -630,7 +681,7 @@ function showScanSheet() {
   $('#qp') && ($('#qp').onclick = () => { $('#pQty').value = +$('#pQty').value + 1; });
   $('#sec') && ($('#sec').onclick = () => { keep(); scanTarget = 'secondary'; closeSheet(); toast('Visez le code lot / péremption'); startScan(); });
   $('#cancel').onclick = () => { closeSheet(); pending = null; resumeScan(); };
-  $('#ok') && ($('#ok').onclick = () => safe(async () => {
+  $('#ok') && ($('#ok').onclick = once($('#ok'), async () => {
     keep();
     let prod = P.p;
     if (P.mode === 'in') {
@@ -638,7 +689,7 @@ function showScanSheet() {
         if (!P.name.trim()) return toast('Indiquez le nom du produit');
         if (Number.isNaN(P.price)) return toast('Prix invalide');
         prod = { id: uuid(), code: P.c.key, name: P.name.trim(), category: (P.cat || '').trim() || null, min_qty: isNaN(P.min) ? 1 : P.min, supplier: recvSupplier() || P.sup || null, manufacturer: P.lookup?.manufacturer || null, unit_price: P.price ?? null, price_source: P.price == null ? null : (P.price === P.autoPrice ? P.autoSrc : 'manuel'), created_at: new Date().toISOString() };
-        await Store.put('products', prod);
+        prod = P.p = await createProduct(prod);            // mémorisé : un nouvel essai après une coupure reprend au lot
       }
       else {
         if (Number.isNaN(P.price)) return toast('Prix invalide');
@@ -765,25 +816,25 @@ function showProduct(id, back) {
     $('#eWebUse') && ($('#eWebUse').onclick = e => { e.preventDefault(); use(); });
   }));
   document.querySelectorAll('#sheet .lotline').forEach(row => row.querySelectorAll('.mini').forEach(b => b.onclick = () => safe(async () => {
-    const l = S.lots.find(x => x.id === row.dataset.l);
+    const l = S.lots.find(x => x.id === row.dataset.l); if (!l) return;
     if (b.dataset.a === '+') await stockIn(p, l.lot, l.expiry, 1);
-    else { if (l.qty <= 1) await Store.del('lots', l.id); else await Store.put('lots', { ...l, qty: l.qty - 1 }); await logMove('out', p, l.lot, l.expiry, 1, 'manuel'); }
+    else await stockOut(p, null, 1, { lotId: l.id, note: 'manuel' });
     showProduct(p.id, back); updateBadge();
   })));
   $('#del') && ($('#del').onclick = () => safe(async () => {
     if (!confirm('Supprimer « ' + p.name + ' » et tout son stock ?')) return;
     await Store.del('products', p.id); closeSheet(); render(); toast('Produit supprimé');
   }));
-  $('#sv').onclick = () => safe(async () => {
+  $('#sv').onclick = once($('#sv'), async () => {
     const name = $('#eName').value.trim(); if (!name) return toast('Nom obligatoire');
     const code = $('#eCode') ? $('#eCode').value.trim() : p.code;
     const parsed = code ? StockParser.parseCode(code).key : null;
     if (parsed && S.products.some(x => x.code === parsed && x.id !== p.id)) return toast('Ce code est déjà associé à un autre produit');
     const price = parsePrice($('#ePrice').value); if (Number.isNaN(price)) return toast('Prix invalide');
     const keep = Object.fromEntries(Object.entries(p).filter(([k]) => !k.startsWith('_')));   // conserve fabricant, référence, « en commande »…
-    const row = { ...keep, id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, +$('#eMin').value || 0), supplier: $('#eSup').value.trim() || null, unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
+    const row = { ...keep, id: p.id, code: p._new ? parsed : p.code, name, category: ($('#eCat').value === '__new' ? '' : $('#eCat').value) || null, min_qty: Math.max(0, Math.floor(+$('#eMin').value) || 0), supplier: $('#eSup').value.trim() || null, unit_price: price, price_source: price == null ? null : (price === eWebPrice ? 'web' : price === priceOf(p) ? (p.price_source || 'manuel') : 'manuel'), created_at: p.created_at || new Date().toISOString() };
     await Store.put('products', row);
-    const q = +$('#nQty').value || 0;
+    const q = Math.floor(+$('#nQty').value) || 0;
     if (q > 0) await stockIn(row, $('#nLot').value.trim(), $('#nExp').value, q);
     closeSheet(); render(); toast('Enregistré'); if (back) back();
   });
@@ -883,6 +934,10 @@ const recvSupplier = () => { try { return sessionStorage.getItem('sd_recv') || '
 const setRecvSupplier = v => { try { v ? sessionStorage.setItem('sd_recv', v) : sessionStorage.removeItem('sd_recv'); } catch { } };
 // Après une entrée en stock : fournisseur de la livraison en cours, et fin du statut « en commande »
 async function applyRecvSupplier(p) {
+  if (Store.isCloud()) {                                       // commande peut-être passée depuis un autre appareil
+    const { data } = await Store.sb.from('products').select('*').eq('id', p.id).maybeSingle();
+    if (data) S.products = S.products.map(x => x.id === data.id ? data : x);
+  }
   const cur = prodById(p.id) || p, upd = {};
   const sup = recvSupplier(); if (sup && view === 'scan' && scanMode === 'in' && (cur.supplier || '') !== sup) upd.supplier = sup;
   if (cur.ordered_at) { upd.ordered_at = null; upd.ordered_qty = null; }
@@ -1012,7 +1067,7 @@ function showOrder() {
       const t = textOf(k); if (t) await copy(tr('Commande') + ' — ' + k + '\n' + t, tr('Liste copiée : connectez-vous puis utilisez 🔎 ou la commande rapide du site'));
       window.open(r.url, '_blank', 'noopener');
     }));
-    $g('done').onclick = () => safe(async () => {
+    $g('done').onclick = once($g('done'), async () => {
       const xs = sel(k); if (!xs.length) return toast('Aucun produit sélectionné');
       const now = new Date().toISOString();
       for (const x of xs) await Store.put('products', { ...prodById(x.p.id), ordered_at: now, ordered_qty: st.get(x.p.id).qty });
@@ -1701,7 +1756,7 @@ function showLogin(mode = 'in') {
   const creds = () => ({ email: $('#lEmail').value.trim(), password: $('#lPass').value });
   $('#lSwitch').onclick = () => showLogin(isNew ? 'in' : 'new');
   $('#lEmail').oninput = () => { const sug = emailSuggestion($('#lEmail').value.trim()); $('#lHint').innerHTML = sug ? `Vouliez-vous dire <a href="#" id="lSug">${esc(sug)}</a> ?` : ''; const a = $('#lSug'); if (a) a.onclick = ev => { ev.preventDefault(); $('#lEmail').value = sug; $('#lHint').textContent = ''; }; };
-  $('#lGo').onclick = () => safe(async () => {
+  $('#lGo').onclick = once($('#lGo'), async () => {
     const c = creds(); if (!c.email || !c.password) return toast('E-mail et mot de passe obligatoires');
     if (isNew) {
       if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(c.email)) return toast('Adresse e-mail invalide');
@@ -1747,7 +1802,7 @@ async function showClinicSetup(tab = 'join') {
   $('#kName').oninput = () => {
     clearTimeout(tmr);
     tmr = setTimeout(() => safe(async () => {
-      const q = $('#kName').value.trim(), box = $('#kSug'); if (!box) return;
+      const box = $('#kSug'); if (!box) return; const q = $('#kName').value.trim();
       if (q.length < 3) { box.innerHTML = ''; return; }
       const { data } = await Store.sb.rpc('search_clinics', { p_query: q });
       const list = (data || []).filter(n => n.toLowerCase() !== q.toLowerCase());
@@ -1757,7 +1812,7 @@ async function showClinicSetup(tab = 'join') {
     }), 350);
   };
   $('#kOut').onclick = async () => { setRecvSupplier(''); await Store.sb.auth.signOut(); location.reload(); };
-  $('#kGo').onclick = () => safe(async () => {
+  $('#kGo').onclick = once($('#kGo'), async () => {
     const pick = $('#kPick') ? $('#kPick').value : '';
     const name = (pick && pick !== '__other' ? pick : $('#kName').value).trim(), code = $('#kCode').value.trim(), user = $('#kUser').value.trim();
     if (name.length < 3) return toast('Indiquez le nom du cabinet');
