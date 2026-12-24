@@ -23,6 +23,7 @@
   h3{font-size:15.5px;margin:16px 0 4px}
   p,li{font-size:15px}
   ul{padding-left:20px}
+  h3[id]{scroll-margin-top:70px}
   .muted{color:var(--mute);font-size:13.5px}
   .en{background:#ecfdf5;border-left:4px solid var(--pri);padding:8px 12px;border-radius:8px;font-size:14px}
 </style>
@@ -31,7 +32,7 @@
 <header><img src="icons/logo.svg" alt=""><b>StockDent</b><a href="./">← Retour à l'appli</a></header>
 <main>
   <h1>Informations légales</h1>
-  <p class="muted">Dernière mise à jour : 10 décembre 2026 · Version bêta gratuite</p>
+  <p class="muted">Dernière mise à jour : 24 décembre 2026 · Version bêta gratuite</p>
   <p class="en">English: these documents are currently available in French only. For any question, write to <a href="mailto:manu1999@gmail.com">manu1999@gmail.com</a>.</p>
   <nav class="toc"><a href="#mentions">Mentions légales</a><a href="#confidentialite">Confidentialité</a><a href="#cgu">Conditions d'utilisation</a><a href="#suppression">Supprimer mon compte</a></nav>
 
@@ -76,11 +77,13 @@
       <li>Supabase (base de données et authentification) — données hébergées en Irlande ;</li>
       <li>Serper.dev et Tavily (recherche de prix publics en ligne) — seuls le code et le nom du produit leur sont transmis ;</li>
       <li>Brevo SAS, France (envoi des e-mails de confirmation et de réinitialisation) ;</li>
-      <li>GitHub, Inc. (hébergement des fichiers de l'application, sans accès à vos données de stock).</li>
+      <li>GitHub, Inc., États-Unis (hébergement des fichiers de l'application et conservation des sauvegardes de la base de données dans un espace privé).</li>
     </ul>
     <p>Certains de ces prestataires appartiennent à des groupes établis hors de l'Union européenne ; les transferts éventuels sont encadrés par les clauses contractuelles types de la Commission européenne.</p>
     <h3>Durée de conservation</h3>
     <p>Les données sont conservées tant que le compte existe. Vous pouvez supprimer votre compte à tout moment depuis Réglages › Mon compte › Supprimer mon compte : votre compte et vos données d'identification sont alors effacés immédiatement. Les données de stock appartiennent au cabinet : elles restent disponibles pour les autres membres (y compris le prénom affiché dans l'historique des mouvements), et sont entièrement supprimées lorsque le dernier membre quitte le cabinet ou supprime son compte.</p>
+    <h3 id="sauvegardes">Sauvegardes</h3>
+    <p>Pour pouvoir rétablir le service en cas d'incident, une copie de la base de données est faite chaque nuit et conservée dans un espace privé chez GitHub, auquel seul l'éditeur a accès. Elle contient les données de compte (dont le mot de passe sous forme chiffrée), de cabinet et de stock décrites ci-dessus. Chaque copie est effacée automatiquement au bout de 90 jours. Les données que vous supprimez disparaissent donc immédiatement de l'application, puis des sauvegardes dans ce délai. La base légale est l'intérêt légitime de l'éditeur à protéger les données contre leur perte.</p>
     <h3>Stockage sur votre appareil</h3>
     <p>L'application enregistre dans votre navigateur votre session de connexion et vos préférences (langue, réglages). Il n'y a ni cookie publicitaire ni outil de mesure d'audience ; aucun consentement n'est donc demandé.</p>
     <h3>Vos droits</h3>
@@ -98,7 +101,7 @@
     <h3>4. Responsabilité de l'utilisateur</h3>
     <p>StockDent est un outil d'aide. Il ne remplace pas les obligations réglementaires de traçabilité, de matériovigilance et de contrôle des dates de péremption qui incombent au cabinet. L'utilisateur vérifie toujours la date de péremption figurant sur l'emballage avant d'utiliser un produit. Les noms de produits issus des bases publiques ou de la base commune peuvent être incomplets ou inexacts et doivent être vérifiés.</p>
     <h3>5. Disponibilité</h3>
-    <p>Le service est fourni « en l'état », sans garantie de disponibilité continue, notamment pendant la phase bêta. L'éditeur s'efforce de préserver les données mais recommande d'exporter régulièrement le stock (Réglages › Export Excel).</p>
+    <p>Le service est fourni « en l'état », sans garantie de disponibilité continue, notamment pendant la phase bêta. L'éditeur s'efforce de préserver les données, notamment par une <a href="#sauvegardes">sauvegarde quotidienne</a>, mais recommande d'exporter régulièrement le stock (Réglages › Export Excel).</p>
     <h3>6. Limitation de responsabilité</h3>
     <p>Dans les limites permises par la loi, l'éditeur ne saurait être tenu responsable des dommages indirects résultant de l'utilisation du service, d'une indisponibilité, d'une perte de données ou d'une information erronée sur un produit.</p>
     <h3>7. Usage interdit</h3>
@@ -112,9 +115,9 @@
   </section>
   <section id="suppression">
     <h2>Supprimer votre compte et vos données</h2>
-    <p><b>Depuis l'application</b> : Réglages › Mon compte › Supprimer mon compte, puis confirmez. La suppression est immédiate et définitive.</p>
+    <p><b>Depuis l'application</b> : Réglages › Mon compte › Supprimer mon compte, puis confirmez. La suppression est immédiate et définitive dans l'application.</p>
     <p><b>Sans l'application</b> : écrivez à <a href="mailto:manu1999@gmail.com?subject=StockDent%20-%20suppression%20de%20compte">manu1999@gmail.com</a> depuis l'adresse e-mail de votre compte, avec l'objet « Suppression de compte ». La suppression est effectuée sous 30 jours au plus tard et vous recevez une confirmation.</p>
-    <p><b>Ce qui est supprimé</b> : votre compte (e-mail, mot de passe) et votre appartenance au cabinet. Si vous êtes le dernier membre du cabinet, le cabinet et toutes ses données de stock, de catalogue et d'historique sont également supprimés. Sinon, les données de stock restent au cabinet pour ses autres membres. Aucune donnée n'est conservée après suppression, hors journaux techniques de l'hébergeur (conservés au maximum quelques semaines pour la sécurité).</p>
+    <p><b>Ce qui est supprimé</b> : votre compte (e-mail, mot de passe) et votre appartenance au cabinet. Si vous êtes le dernier membre du cabinet, le cabinet et toutes ses données de stock, de catalogue et d'historique sont également supprimés. Sinon, les données de stock restent au cabinet pour ses autres membres. Après suppression, il ne reste que les <a href="#sauvegardes">sauvegardes</a>, effacées automatiquement au bout de 90 jours, et les journaux techniques de l'hébergeur (conservés au maximum quelques semaines pour la sécurité).</p>
   </section>
 </main>
 </body>
